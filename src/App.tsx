@@ -763,6 +763,11 @@ export default function App() {
     const checkHealth = async () => {
       try {
         const res = await fetch('/api/health');
+        if (res.status === 429) {
+          console.warn("Health check rate limited (429), assuming server active.");
+          setIsConnected(true);
+          return;
+        }
         if (!res.ok) {
           throw new Error(`HTTP ${res.status}`);
         }
@@ -951,6 +956,10 @@ export default function App() {
   const safeFetchJson = async (url: string, options?: RequestInit) => {
     try {
       const res = await fetch(url, options);
+      if (res.status === 429) {
+        console.warn(`Rate limit hit (429) on ${url}. Retaining existing state.`);
+        return { rateLimited: true };
+      }
       const contentType = res.headers.get("content-type") || "";
       if (!res.ok) {
         if (contentType.includes("application/json")) {
@@ -978,6 +987,7 @@ export default function App() {
   const fetchRooms = async () => {
     try {
       const data = await safeFetchJson('/api/rooms');
+      if (data && data.rateLimited) return;
       if (data && data.error) {
         setDbError(data.error);
         return;
@@ -1131,7 +1141,7 @@ export default function App() {
 
     setWs(socket);
     return () => socket.close();
-  }, [performCheckAvailability]);
+  }, []);
 
   // Polling for Netlify (since WebSockets aren't supported)
   useEffect(() => {
@@ -1157,11 +1167,13 @@ export default function App() {
   const fetchGuests = async () => {
     try {
       const data = await safeFetchJson('/api/guests');
+      if (data && data.rateLimited) return;
       if (data && data.error) {
         setDbError(data.error);
         return;
       }
       setGuests(Array.isArray(data) ? data : []);
+      setDbError(null);
     } catch (error: any) {
       console.error("Error fetching guests:", error.message || error);
     }
@@ -1176,11 +1188,13 @@ export default function App() {
   const fetchSettings = async () => {
     try {
       const data = await safeFetchJson('/api/settings');
+      if (data && data.rateLimited) return;
       if (data && data.error) {
         setDbError(data.error);
         return;
       }
       setHotelSettings(prev => ({ ...prev, ...(data || {}) }));
+      setDbError(null);
       
       // Load WhatsApp settings from DB if present
       if (data.wa_phone) setWaPhone(data.wa_phone);
@@ -1203,6 +1217,7 @@ export default function App() {
   const fetchGuestBookings = async (name: string) => {
     try {
       const data = await safeFetchJson(`/api/guests/${encodeURIComponent(name)}/bookings`);
+      if (data && data.rateLimited) return;
       setGuestBookings(data);
     } catch (error: any) {
       console.error("Error fetching guest bookings:", error.message || error);
@@ -1212,6 +1227,7 @@ export default function App() {
   const fetchBookings = async () => {
     try {
       const data = await safeFetchJson('/api/bookings');
+      if (data && data.rateLimited) return;
       if (data && data.error) {
         let errorMessage = data.error;
         if (typeof data.error === 'string' && data.error.startsWith('{')) {
@@ -1226,6 +1242,7 @@ export default function App() {
         return;
       }
       setAllBookings(Array.isArray(data) ? data : []);
+      setDbError(null);
     } catch (error: any) {
       console.error("Error fetching bookings:", error.message || error);
     }
@@ -1909,19 +1926,24 @@ export default function App() {
     let year, month, monthCode;
     
     let dateStr = typeof customDate === 'string' ? customDate.split('T')[0] : '';
+    if (!dateStr && booking?.check_in) {
+      dateStr = typeof booking.check_in === 'string' ? booking.check_in.split('T')[0] : '';
+    }
     
     if (dateStr && dateStr.match(/^\d{4}-\d{2}-\d{2}$/)) {
       const parts = dateStr.split('-');
       year = parseInt(parts[0], 10);
       month = parseInt(parts[1], 10);
       const monthNames = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
-      monthCode = monthNames[month - 1];
+      monthCode = monthNames[month - 1] || "AUG";
     } else {
-      const date = customDate ? new Date(customDate) : new Date(booking.check_in);
-      year = date.getFullYear();
-      month = date.getMonth() + 1;
+      const rawDate = customDate || booking?.check_in || booking?.check_out || new Date();
+      const date = new Date(rawDate);
+      const validDate = isNaN(date.getTime()) ? new Date() : date;
+      year = validDate.getFullYear();
+      month = validDate.getMonth() + 1;
       const monthNames = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
-      monthCode = monthNames[date.getMonth()];
+      monthCode = monthNames[validDate.getMonth()];
     }
     
     let finYear = "";
@@ -2412,6 +2434,14 @@ export default function App() {
     // Get all rooms sorted by room number
     const sortedRooms = [...rooms].sort((a, b) => a.room_number.localeCompare(b.room_number, undefined, { numeric: true }));
 
+    // Sort bills chronologically by check_in / created_at / id so the first bill created is processed first
+    const sortedBills = [...allBills].sort((a, b) => {
+      const dateA = a.created_at || a.check_in || '';
+      const dateB = b.created_at || b.check_in || '';
+      if (dateA !== dateB) return dateA.localeCompare(dateB);
+      return (a.id || 0) - (b.id || 0);
+    });
+
     // Iterate through each day of the month
     for (let day = 1; day <= daysInMonth; day++) {
       // Use zero-padded strings to avoid timezone shift issues
@@ -2433,9 +2463,11 @@ export default function App() {
         let roomCgst = 0;
         let roomSgst = 0;
         let roomTotal = 0;
+        let roomBillFound = false;
 
-        // Find all bills that were active on this specific day
-        allBills.forEach(b => {
+        // Find active bills for this room on this specific day (take ONLY the FIRST bill for this room on this date)
+        sortedBills.forEach(b => {
+          if (roomBillFound) return; // Skip any second or subsequent bill for this room on this date
           try {
             const roomsInBill = JSON.parse(b.rooms_data);
             const isRoomInBill = roomsInBill.some((r: any) => r.room_number === room.room_number);
@@ -2450,32 +2482,44 @@ export default function App() {
                                (currentDateStr >= checkInStr && currentDateStr < checkOutStr);
               
               if (isActive) {
+                roomBillFound = true; // First active bill for this room on currentDateStr found!
+                
                 const nights = calculateNights(b.check_in, b.check_out);
-                const roomCount = roomsInBill.length;
                 
-                // Divide the bill values by nights and then by number of rooms in that bill
-                const dailyShare = 1 / (nights * roomCount);
+                // Find specific room object in bill
+                const thisRoomObj = roomsInBill.find((r: any) => r.room_number && r.room_number.toString().trim() === room.room_number.toString().trim());
                 
-                const basePriceDaily = b.base_price * dailyShare;
-                const gstDaily = b.gst_amount * dailyShare;
-                const dsdaDaily = b.dsda_charge * dailyShare;
+                let basePriceDaily = 0;
+                let gstDaily = 0;
+                let dsdaDaily = 0;
+
+                const totalBasePricePerNight = roomsInBill.reduce((sum: number, r: any) => sum + (Number(r.room_price) || 0), 0);
+                const specificRoomPrice = thisRoomObj ? (Number(thisRoomObj.room_price) || 0) : 0;
+
+                if (specificRoomPrice > 0) {
+                  basePriceDaily = specificRoomPrice;
+                  if (totalBasePricePerNight > 0) {
+                    const ratio = specificRoomPrice / totalBasePricePerNight;
+                    gstDaily = (b.gst_amount / nights) * ratio;
+                    dsdaDaily = (b.dsda_charge / nights) * ratio;
+                  } else {
+                    const roomCount = roomsInBill.length || 1;
+                    gstDaily = b.gst_amount / (nights * roomCount);
+                    dsdaDaily = b.dsda_charge / (nights * roomCount);
+                  }
+                } else {
+                  const roomCount = roomsInBill.length || 1;
+                  const dailyShare = 1 / (nights * roomCount);
+                  basePriceDaily = b.base_price * dailyShare;
+                  gstDaily = b.gst_amount * dailyShare;
+                  dsdaDaily = b.dsda_charge * dailyShare;
+                }
                 
                 roomRate += basePriceDaily;
                 
-                // Determine GST split
-                const guestGST = b.guest_gst || '';
-                const isInterState = guestGST && guestGST.substring(0, 2) !== (hotelSettings.state_code || '19');
-                
                 if (b.bill_type === 'GST') {
-                  if (!isInterState) {
-                    roomCgst += gstDaily / 2;
-                    roomSgst += gstDaily / 2;
-                  } else {
-                    // For IGST, we'll still split it for report consistency or put it in one
-                    // User's format has CGST/SGST columns, so we split it 50/50 for display
-                    roomCgst += gstDaily / 2;
-                    roomSgst += gstDaily / 2;
-                  }
+                  roomCgst += gstDaily / 2;
+                  roomSgst += gstDaily / 2;
                 }
                 
                 roomTotal += basePriceDaily + gstDaily + dsdaDaily;
@@ -2504,14 +2548,14 @@ export default function App() {
       // Add summary row at the end of the day's room list
       const lastRowIndex = aoaData.length - 1;
       aoaData[lastRowIndex][6] = "Rate";
-      aoaData[lastRowIndex][7] = "Sgst";
-      aoaData[lastRowIndex][8] = "Cgst";
+      aoaData[lastRowIndex][7] = "Cgst";
+      aoaData[lastRowIndex][8] = "Sgst";
       aoaData[lastRowIndex][9] = "Total";
       
       aoaData.push(["", "", "", "", "", "", 
         dayRateTotal.toFixed(2), 
-        daySgstTotal.toFixed(2), 
         dayCgstTotal.toFixed(2), 
+        daySgstTotal.toFixed(2), 
         dayGrandTotal.toFixed(2)
       ]);
       
@@ -3081,27 +3125,36 @@ Thank you for choosing ${hotelSettings.hotel_name}!
 
       {dbError && (
         <div className="bg-rose-50 border-b border-rose-100 px-6 py-3">
-          <div className="max-w-7xl mx-auto flex items-center gap-3 text-rose-700">
-            <Info size={18} />
-            <p className="text-sm font-medium">
-              {(() => {
-                try {
-                  const parsed = JSON.parse(dbError);
-                  return (
-                    <span className="flex flex-col gap-0.5">
-                      <span>{parsed.error || dbError}</span>
-                      {parsed.diagnostic && (
-                        <span className="text-xs opacity-80 mt-1 whitespace-pre-wrap block border-t border-rose-200/50 pt-1">
-                          {parsed.diagnostic}
-                        </span>
-                      )}
-                    </span>
-                  );
-                } catch {
-                  return dbError;
-                }
-              })()}
-            </p>
+          <div className="max-w-7xl mx-auto flex items-center justify-between gap-3 text-rose-700">
+            <div className="flex items-center gap-3">
+              <Info size={18} className="flex-shrink-0" />
+              <div className="text-sm font-medium">
+                {(() => {
+                  try {
+                    const parsed = JSON.parse(dbError);
+                    return (
+                      <span className="flex flex-col gap-0.5">
+                        <span>{parsed.error || dbError}</span>
+                        {parsed.diagnostic && (
+                          <span className="text-xs opacity-80 mt-1 whitespace-pre-wrap block border-t border-rose-200/50 pt-1">
+                            {parsed.diagnostic}
+                          </span>
+                        )}
+                      </span>
+                    );
+                  } catch {
+                    return dbError;
+                  }
+                })()}
+              </div>
+            </div>
+            <button 
+              onClick={() => setDbError(null)} 
+              className="p-1 text-rose-500 hover:text-rose-800 hover:bg-rose-100 rounded-lg transition-colors flex-shrink-0"
+              title="Dismiss error message"
+            >
+              <X size={16} />
+            </button>
           </div>
         </div>
       )}
