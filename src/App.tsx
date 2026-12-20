@@ -65,8 +65,18 @@ import { TapeChart } from './components/TapeChart';
 import { StayFolioDrawer } from './components/StayFolioDrawer';
 import { InvoiceEditorModal } from './components/InvoiceEditorModal';
 import { MobileBottomNav } from './components/MobileBottomNav';
-import { ActiveView, FolioLedgerMap, StayFolio } from './components/types';
+import { HousekeepingStatusMap, HousekeepingView } from './components/HousekeepingView';
+import { StaffAuthGate } from './components/StaffAuthGate';
+import { StaffAccessPanel } from './components/StaffAccessPanel';
+import {
+  ActiveView,
+  FolioLedgerMap,
+  ROLE_ALLOWED_VIEWS,
+  StaffUser,
+  StayFolio,
+} from './components/types';
 import { computeGroupFolioSummary, formatINR } from './utils/gst';
+import { apiFetch, setApiAuthToken, setApiUnauthorizedHandler } from './utils/apiFetch';
 
 const getBase64ImageFromURL = (url: string): Promise<string> => {
   return new Promise((resolve, reject) => {
@@ -144,7 +154,7 @@ interface Booking {
   room_number: string;
   room_type: string;
   room_price: number;
-  dsda_charge: number;
+  dsda_charge?: number;
   advance_payment: number;
   guest_gst?: string;
   guest_address?: string;
@@ -167,7 +177,7 @@ interface Bill {
   rooms_data: string; // JSON string of rooms
   base_price: number;
   gst_amount: number;
-  dsda_charge: number;
+  dsda_charge?: number;
   total_amount: number;
   bill_type: 'GST' | 'Normal';
   created_at: string;
@@ -192,7 +202,6 @@ export default function App() {
   const [guestPhone, setGuestPhone] = useState('');
   const [guestGST, setGuestGST] = useState('');
   const [guestAddress, setGuestAddress] = useState('');
-  const [dsdaCharge, setDsdaCharge] = useState('0');
   const [advancePayment, setAdvancePayment] = useState('0');
   const [adults, setAdults] = useState(1);
   const [children, setChildren] = useState(0);
@@ -211,15 +220,21 @@ export default function App() {
     selectedPlan: string;
     adults: number;
     children: number;
-    dsdaCharge: number;
     advancePayment: number;
     bookingId: string;
     bookedPrices: Record<number, number>;
   } | null>(null);
   const [activeView, setActiveView] = useState<ActiveView>('dashboard');
+  const [billingTab, setBillingTab] = useState<'gst' | 'normal'>('gst');
+  const [currentUser, setCurrentUser] = useState<StaffUser | null>(null);
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const authTokenRef = React.useRef<string | null>(null);
+  authTokenRef.current = authToken;
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [folioLedger, setFolioLedger] = useState<FolioLedgerMap>({});
   const [savingFolio, setSavingFolio] = useState(false);
+  const [hkStatus, setHkStatus] = useState<HousekeepingStatusMap>({});
+  const [savingHkStatus, setSavingHkStatus] = useState(false);
   const [folioBookingKey, setFolioBookingKey] = useState<string | null>(null);
   const [editingBill, setEditingBill] = useState<Bill | null>(null);
 
@@ -272,7 +287,7 @@ export default function App() {
     
     setWaStatusMessage({ type: 'success', text: 'Saving configurations securely to database...' });
     try {
-      const res = await fetch('/api/settings', {
+      const res = await apiFetch('/api/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -301,7 +316,7 @@ export default function App() {
     setWaSendingTest(true);
     setWaStatusMessage(null);
     try {
-      const res = await fetch('/api/whatsapp/test', {
+      const res = await apiFetch('/api/whatsapp/test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -341,7 +356,7 @@ export default function App() {
     setWaSendingDaily(true);
     setWaStatusMessage(null);
     try {
-      const res = await fetch('/api/whatsapp/send-daily-now', {
+      const res = await apiFetch('/api/whatsapp/send-daily-now', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -394,7 +409,7 @@ export default function App() {
     
     try {
       // Save keys in database
-      const settingsRes = await fetch('/api/settings', {
+      const settingsRes = await apiFetch('/api/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -411,7 +426,7 @@ export default function App() {
       }
       
       // Auto-register webhook with Telegram
-      const webhookRes = await fetch('/api/telegram/setup-webhook', {
+      const webhookRes = await apiFetch('/api/telegram/setup-webhook', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token: tgToken })
@@ -439,7 +454,7 @@ export default function App() {
     setTgSendingTest(true);
     setTgStatusMessage(null);
     try {
-      const res = await fetch('/api/telegram/test', {
+      const res = await apiFetch('/api/telegram/test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -464,7 +479,7 @@ export default function App() {
     setTgSendingDaily(true);
     setTgStatusMessage(null);
     try {
-      const res = await fetch('/api/telegram/send-daily-now', {
+      const res = await apiFetch('/api/telegram/send-daily-now', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -504,7 +519,6 @@ export default function App() {
     room_type: 'Standard',
     price_per_night: '2000',
     bill_type: 'GST' as 'GST' | 'Normal',
-    dsda_charge: '0',
     advance_payment: '0'
   });
 
@@ -529,7 +543,7 @@ export default function App() {
     setAiLoading(true);
 
     try {
-      const res = await fetch('/api/ai/booking-chatbot', {
+      const res = await apiFetch('/api/ai/booking-chatbot', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -590,7 +604,7 @@ export default function App() {
       guest_gst: bill.guest_gst,
       check_in: bill.check_in,
       check_out: bill.check_out,
-      dsda_charge: bill.dsda_charge,
+      dsda_charge: 0,
       room_price: rooms[0]?.room_price || 0,
       room_number: rooms[0]?.room_number || '',
       room_type: rooms[0]?.room_type || '',
@@ -713,15 +727,12 @@ export default function App() {
     rooms: [{ room_number: '', room_type: '', room_price: 0 }],
     check_in: getLocalDateString(),
     check_out: getLocalDateString(new Date(Date.now() + 86400000)),
-    bill_date: getLocalDateString(),
-    dsda_charge: 0,
-    include_dsda: true
+    bill_date: getLocalDateString()
   });
   const [billDate, setBillDate] = useState(getLocalDateString());
   const [fetchingGST, setFetchingGST] = useState(false);
   const [fetchingAI, setFetchingAI] = useState(false);
   const [gstConfig, setGstConfig] = useState<{configured: boolean, providers: any} | null>(null);
-  const [includeDsdaMap, setIncludeDsdaMap] = useState<Record<string, boolean>>({});
   const [isRetrieving, setIsRetrieving] = useState(false);
   const [connectionInfo, setConnectionInfo] = useState<any>(null);
   const [checkingConnection, setCheckingConnection] = useState(false);
@@ -729,7 +740,7 @@ export default function App() {
   const runConnectivityTest = async () => {
     setCheckingConnection(true);
     try {
-      const res = await fetch('/api/health');
+      const res = await apiFetch('/api/health');
       const data = await res.json();
       setConnectionInfo(data);
     } catch (err) {
@@ -742,7 +753,7 @@ export default function App() {
   const retrieveDeletedBookings = async () => {
     setIsRetrieving(true);
     try {
-      const res = await fetch('/api/bookings/retrieve', { method: 'POST' });
+      const res = await apiFetch('/api/bookings/retrieve', { method: 'POST' });
       const data = await res.json();
       if (data.success) {
         alert(`${data.count} bookings retrieved successfully!`);
@@ -762,7 +773,7 @@ export default function App() {
   useEffect(() => {
     const checkGstStatus = async () => {
       try {
-        const res = await fetch('/api/gst-status');
+        const res = await apiFetch('/api/gst-status');
         if (!res.ok) {
           throw new Error(`HTTP ${res.status}`);
         }
@@ -779,7 +790,7 @@ export default function App() {
     };
     const checkHealth = async () => {
       try {
-        const res = await fetch('/api/health');
+        const res = await apiFetch('/api/health');
         if (res.status === 429) {
           console.warn("Health check rate limited (429), assuming server active.");
           setIsConnected(true);
@@ -802,9 +813,36 @@ export default function App() {
         setIsConnected(false);
       }
     };
-    checkGstStatus();
     checkHealth();
+    if (authToken && currentUser && currentUser.role !== 'HOUSE_KEEPING') {
+      checkGstStatus();
+    }
+  }, [authToken, currentUser?.role]);
+
+  // Register 401 handler for expired/invalid in-memory staff sessions
+  useEffect(() => {
+    setApiUnauthorizedHandler(() => {
+      authTokenRef.current = null;
+      setAuthToken(null);
+      setCurrentUser(null);
+      setRooms([]);
+      setAllBookings([]);
+      setAllBills([]);
+      setGuests([]);
+    });
+    return () => {
+      setApiUnauthorizedHandler(null);
+    };
   }, []);
+
+  // Ensure activeView stays within the signed-in role's allowed pages
+  useEffect(() => {
+    if (!currentUser) return;
+    const allowed = ROLE_ALLOWED_VIEWS[currentUser.role] || [];
+    if (!allowed.includes(activeView)) {
+      setActiveView('dashboard');
+    }
+  }, [currentUser, activeView]);
 
   const fetchGSTDetails = async (gstin: string, target: 'booking' | 'manual' = 'manual') => {
     if (gstin.length !== 15) return;
@@ -835,7 +873,7 @@ export default function App() {
     setFetchingAI(false);
     
     try {
-      const res = await fetch(`/api/gst-verify/${gstin}`);
+      const res = await apiFetch(`/api/gst-verify/${gstin}`);
       const data = await res.json();
 
       if (res.ok && data.success) {
@@ -878,8 +916,6 @@ export default function App() {
     hotel_address: '',
     contact_info: '',
     logo_url: '',
-    dsda_charge: '0',
-    additional_charge_name: 'DSDA Charge',
     theme: 'emerald',
     gst_number: '',
     signature_url: '',
@@ -891,8 +927,7 @@ export default function App() {
     if (!showManualBill) return;
     const nights = calculateNights(manualBillData.check_in, manualBillData.check_out);
     const subtotal = manualBillData.rooms.reduce((acc, curr) => acc + ((curr.room_price || 0) * nights), 0);
-    const dsda = manualBillData.include_dsda ? (manualBillData.dsda_charge || 0) : 0;
-    const total = Math.round(subtotal + dsda);
+    const total = Math.round(subtotal);
     if (total > 0) {
       const upiUrl = `upi://pay?pa=9836264725@okbizaxis&pn=${encodeURIComponent(hotelSettings.hotel_name || 'Golden Peacock Hotel')}&am=${total}&cu=INR`;
       QRCode.toDataURL(upiUrl, { margin: 1, width: 160 })
@@ -944,7 +979,7 @@ export default function App() {
   };
 
   const performCheckAvailability = useCallback(async () => {
-    if (!checkIn || !checkOut) return;
+    if (!checkIn || !checkOut || !authToken || currentUser?.role === 'HOUSE_KEEPING') return;
     
     setLoading(true);
     try {
@@ -953,7 +988,7 @@ export default function App() {
         check_in: checkIn,
         check_out: checkOut
       });
-      const res = await fetch(`/api/availability?${params}`);
+      const res = await apiFetch(`/api/availability?${params}`);
       const data = await res.json();
       setResult(data);
       if (data.available && data.rooms.length > 0) {
@@ -968,11 +1003,11 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, [checkIn, checkOut, roomNumber]);
+  }, [checkIn, checkOut, roomNumber, authToken, currentUser?.role]);
 
   const safeFetchJson = async (url: string, options?: RequestInit) => {
     try {
-      const res = await fetch(url, options);
+      const res = await apiFetch(url, options);
       if (res.status === 429) {
         console.warn(`Rate limit hit (429) on ${url}. Retaining existing state.`);
         return { rateLimited: true };
@@ -1050,13 +1085,13 @@ export default function App() {
         }))),
         base_price: basePrice,
         gst_amount: gstAmount,
-        dsda_charge: dsdaCharge,
+        dsda_charge: 0,
         total_amount: totalAmount,
         bill_type: billType,
         created_at: customDate ? (typeof customDate === 'string' ? new Date(customDate).toISOString() : customDate.toISOString()) : undefined
       };
 
-      await fetch('/api/bills', {
+      await apiFetch('/api/bills', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(billData)
@@ -1080,7 +1115,7 @@ export default function App() {
       guest_gst: bill.guest_gst,
       check_in: bill.check_in,
       check_out: bill.check_out,
-      dsda_charge: bill.dsda_charge,
+      dsda_charge: 0,
       room_price: rooms[0]?.room_price || 0,
       room_number: rooms[0]?.room_number || '',
       room_type: rooms[0]?.room_type || '',
@@ -1114,7 +1149,7 @@ export default function App() {
     setFolioLedger(updatedLedger);
     setSavingFolio(true);
     try {
-      const res = await fetch('/api/settings', {
+      const res = await apiFetch('/api/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pms_folio_ledger: JSON.stringify(updatedLedger) }),
@@ -1128,9 +1163,42 @@ export default function App() {
     }
   };
 
+  const toggleHkTaskDone = async (taskKey: string) => {
+    const cutoff = new Date();
+    cutoff.setDate(cutoff.getDate() - 14);
+    const cutoffStr = getLocalDateString(cutoff);
+
+    const nextMap: HousekeepingStatusMap = {};
+    Object.entries(hkStatus).forEach(([k, v]) => {
+      const datePrefix = k.split(':')[0];
+      if (v && datePrefix >= cutoffStr) {
+        nextMap[k] = true;
+      }
+    });
+    if (hkStatus[taskKey]) {
+      delete nextMap[taskKey];
+    } else {
+      nextMap[taskKey] = true;
+    }
+
+    setHkStatus(nextMap);
+    setSavingHkStatus(true);
+    try {
+      await apiFetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pms_hk_status: JSON.stringify(nextMap) }),
+      });
+    } catch (error) {
+      console.error('Error saving housekeeping status:', error);
+    } finally {
+      setSavingHkStatus(false);
+    }
+  };
+
   const saveUpdatedInvoice = async (updatedBill: Bill, downloadAfter: boolean) => {
     try {
-      const res = await fetch(`/api/bills/${updatedBill.id}`, {
+      const res = await apiFetch(`/api/bills/${updatedBill.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updatedBill),
@@ -1156,7 +1224,7 @@ export default function App() {
   const deleteBill = async (id: number) => {
     if (!confirm("Are you sure you want to delete this bill?")) return;
     try {
-      await fetch(`/api/bills/${id}`, { method: 'DELETE' });
+      await apiFetch(`/api/bills/${id}`, { method: 'DELETE' });
       fetchBills();
     } catch (error) {
       console.error("Error deleting bill:", error);
@@ -1166,7 +1234,7 @@ export default function App() {
   const clearAllBills = async () => {
     if (!confirm("Are you sure you want to clear all bill history? This cannot be undone.")) return;
     try {
-      await fetch('/api/bills', { method: 'DELETE' });
+      await apiFetch('/api/bills', { method: 'DELETE' });
       fetchBills();
     } catch (error) {
       console.error("Error clearing bills:", error);
@@ -1174,11 +1242,16 @@ export default function App() {
   };
 
   useEffect(() => {
+    if (!authToken || !currentUser) return;
+    const isHouseKeeping = currentUser.role === 'HOUSE_KEEPING';
+
     fetchRooms();
     fetchBookings();
-    fetchBills();
-    fetchGuests();
     fetchSettings();
+    if (!isHouseKeeping) {
+      fetchBills();
+      fetchGuests();
+    }
 
     // Skip WebSocket connection on serverless platforms (Vercel / Netlify) or non-local HTTPS proxies
     const isLikelyServerless =
@@ -1206,10 +1279,10 @@ export default function App() {
           const data = JSON.parse(event.data);
           if (data.type === 'BOOKING_UPDATED') {
             fetchBookings();
-            fetchGuests();
+            if (!isHouseKeeping) fetchGuests();
             performCheckAvailability();
           } else if (data.type === 'BILLS_UPDATED') {
-            fetchBills();
+            if (!isHouseKeeping) fetchBills();
           } else if (data.type === 'ROOMS_UPDATED') {
             fetchRooms();
             performCheckAvailability();
@@ -1229,21 +1302,24 @@ export default function App() {
     return () => {
       if (socket) socket.close();
     };
-  }, []);
+  }, [authToken, currentUser?.role]);
 
   // Cloud sync polling for serverless deployments (Vercel / Netlify) where WebSockets are unavailable
   useEffect(() => {
-    if (isNetlify && !isLive) {
+    if (isNetlify && !isLive && authToken && currentUser) {
+      const isHouseKeeping = currentUser.role === 'HOUSE_KEEPING';
       const interval = setInterval(() => {
         fetchBookings();
-        fetchBills();
-        fetchGuests();
         fetchRooms();
         fetchSettings();
+        if (!isHouseKeeping) {
+          fetchBills();
+          fetchGuests();
+        }
       }, 30000); // Poll every 30 seconds
       return () => clearInterval(interval);
     }
-  }, [isNetlify, isLive]);
+  }, [isNetlify, isLive, authToken, currentUser?.role]);
 
   // Auto-check availability on input change
   useEffect(() => {
@@ -1310,6 +1386,18 @@ export default function App() {
           console.warn('Could not parse pms_folio_ledger JSON.');
         }
       }
+
+      // Load Housekeeping task completion state from DB settings if present
+      if (data.pms_hk_status) {
+        try {
+          const parsedHk = JSON.parse(data.pms_hk_status);
+          if (parsedHk && typeof parsedHk === 'object') {
+            setHkStatus(parsedHk);
+          }
+        } catch {
+          console.warn('Could not parse pms_hk_status JSON.');
+        }
+      }
     } catch (error: any) {
       console.error("Error fetching settings:", error.message || error);
     }
@@ -1359,7 +1447,7 @@ export default function App() {
 
     setLoading(true);
     try {
-      const res = await fetch('/api/bookings', {
+      const res = await apiFetch('/api/bookings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1375,7 +1463,6 @@ export default function App() {
           adults,
           children,
           custom_prices: customPrices,
-          dsda_charge: parseFloat(dsdaCharge) || 0,
           advance_payment: parseFloat(advancePayment) || 0,
           guest_gst: guestGST,
           guest_address: guestAddress
@@ -1409,7 +1496,6 @@ export default function App() {
           selectedPlan,
           adults,
           children,
-          dsdaCharge: parseFloat(dsdaCharge) || 0,
           advancePayment: parseFloat(advancePayment) || 0,
           bookingId,
           bookedPrices: { ...customPrices }
@@ -1426,7 +1512,6 @@ export default function App() {
         setGuestPhone('');
         setGuestGST('');
         setGuestAddress('');
-        setDsdaCharge('0');
         setAdvancePayment('0');
         setAdults(1);
         setChildren(0);
@@ -1442,7 +1527,7 @@ export default function App() {
     if (!confirm('Are you sure you want to cancel this room from the booking?')) return;
     
     try {
-      const res = await fetch(`/api/bookings/${id}/cancel`, {
+      const res = await apiFetch(`/api/bookings/${id}/cancel`, {
         method: 'PATCH'
       });
       const data = await res.json();
@@ -1465,7 +1550,7 @@ export default function App() {
     if (!confirm('Are you sure you want to cancel the ENTIRE booking (all rooms)?')) return;
     
     try {
-      const res = await fetch(`/api/bookings/group/${bookingId}/cancel`, {
+      const res = await apiFetch(`/api/bookings/group/${bookingId}/cancel`, {
         method: 'PATCH'
       });
       const data = await res.json();
@@ -1491,7 +1576,7 @@ export default function App() {
     if (!editingBooking) return;
     setUpdatingBooking(true);
     try {
-      const res = await fetch(`/api/bookings/group/${editingBooking.booking_id}`, {
+      const res = await apiFetch(`/api/bookings/group/${editingBooking.booking_id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1524,7 +1609,7 @@ export default function App() {
     e.preventDefault();
     setUpdatingSettings(true);
     try {
-      const res = await fetch('/api/settings', {
+      const res = await apiFetch('/api/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(hotelSettings)
@@ -1569,7 +1654,7 @@ export default function App() {
     if (!editingRoom) return;
     setAddingRoom(true);
     try {
-      const res = await fetch(`/api/rooms/${editingRoom.id}`, {
+      const res = await apiFetch(`/api/rooms/${editingRoom.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1582,7 +1667,7 @@ export default function App() {
       const data = await res.json();
       if (data.success) {
         setEditingRoom(null);
-        const roomsRes = await fetch('/api/rooms');
+        const roomsRes = await apiFetch('/api/rooms');
         const roomsData = await roomsRes.json();
         setRooms(roomsData);
       }
@@ -1596,7 +1681,7 @@ export default function App() {
   const handleDeleteRoom = async (id: number) => {
     if (!confirm('Are you sure you want to delete this room?')) return;
     try {
-      const res = await fetch(`/api/rooms/${id}`, {
+      const res = await apiFetch(`/api/rooms/${id}`, {
         method: 'DELETE'
       });
       const data = await res.json();
@@ -1618,7 +1703,7 @@ export default function App() {
     }
     setAddingRoom(true);
     try {
-      const res = await fetch('/api/rooms', {
+      const res = await apiFetch('/api/rooms', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1630,7 +1715,7 @@ export default function App() {
       });
       const data = await res.json();
       if (data.success) {
-        const roomsRes = await fetch('/api/rooms');
+        const roomsRes = await apiFetch('/api/rooms');
         const roomsData = await roomsRes.json();
         setRooms(roomsData);
         setNewRoom({
@@ -1654,11 +1739,10 @@ export default function App() {
 
   const generatePDFReceipt = async () => {
     if (!lastBookingDetails) return;
-    const dsdaCharge = lastBookingDetails.dsdaCharge || 0;
     const advancePayment = lastBookingDetails.advancePayment || 0;
     const nights = calculateNights(lastBookingDetails.checkIn, lastBookingDetails.checkOut);
     const subtotal = lastBookedRooms.reduce((acc, curr) => acc + ((lastBookingDetails.bookedPrices[curr.id] || curr.price) * nights), 0);
-    const total = subtotal + dsdaCharge;
+    const total = subtotal;
     const balance = total - advancePayment;
     const upiAmount = balance > 0 ? balance : total;
 
@@ -1784,11 +1868,6 @@ export default function App() {
     doc.setFontSize(10);
     doc.text('Subtotal:', 140, finalY);
     doc.text(`Rs. ${subtotal.toFixed(2)}`, 175, finalY);
-    
-    if (dsdaCharge > 0) {
-      doc.text(`${hotelSettings.additional_charge_name || 'Additional Charge'}:`, 140, finalY + 7);
-      doc.text(`Rs. ${dsdaCharge.toFixed(2)}`, 175, finalY + 7);
-    }
 
     doc.setFontSize(14);
     doc.setFont('helvetica', 'bold');
@@ -1841,11 +1920,10 @@ export default function App() {
       groupBookings = [booking];
     }
     
-    const dsdaCharge = booking.dsda_charge || 0;
     const advancePayment = booking.advance_payment || 0;
     const nights = calculateNights(booking.check_in, booking.check_out);
     const subtotal = groupBookings.reduce((acc, curr) => acc + (curr.room_price * nights), 0);
-    const total = subtotal + dsdaCharge;
+    const total = subtotal;
     const balance = total - advancePayment;
     const upiAmount = balance > 0 ? balance : total;
 
@@ -1965,11 +2043,6 @@ export default function App() {
     doc.setFontSize(10);
     doc.text('Subtotal:', 140, finalY);
     doc.text(`Rs. ${subtotal.toFixed(2)}`, 175, finalY);
-    
-    if (dsdaCharge > 0) {
-      doc.text(`${hotelSettings.additional_charge_name || 'Additional Charge'}:`, 140, finalY + 7);
-      doc.text(`Rs. ${dsdaCharge.toFixed(2)}`, 175, finalY + 7);
-    }
 
     doc.setFontSize(14);
     doc.setFont('helvetica', 'bold');
@@ -2077,7 +2150,6 @@ export default function App() {
       groupBookings = [booking];
     }
     const nights = calculateNights(booking.check_in, booking.check_out);
-    const dsdaCharge = includeAdditionalCharges ? (booking.dsda_charge || 0) : 0;
     const advancePayment = booking.advance_payment || 0;
     
     const invoiceId = getInvoiceId(booking, customDate);
@@ -2094,7 +2166,7 @@ export default function App() {
     const primaryColor = themeColors[hotelSettings.theme] || '#059669';
 
     const subtotal = groupBookings.reduce((acc, curr) => acc + (curr.room_price * nights), 0);
-    const total = Math.round(subtotal + dsdaCharge);
+    const total = Math.round(subtotal);
     const balance = Math.round(total - advancePayment);
     const upiAmount = balance > 0 ? balance : total;
 
@@ -2117,7 +2189,7 @@ export default function App() {
 
     // Save to DB
     if (!skipSave) {
-      await saveBillToDb(booking, 'Normal', total, subtotal, 0, dsdaCharge, groupBookings, invoiceId, customDate);
+      await saveBillToDb(booking, 'Normal', total, subtotal, 0, 0, groupBookings, invoiceId, customDate);
     }
 
     const copyLabels = ['Original for Recipient', 'Duplicate for Supplier'];
@@ -2268,10 +2340,6 @@ export default function App() {
     drawRow('Subtotal:', `Rs. ${subtotal.toFixed(2)}`, finalY + 8);
     
     let currentY = finalY + 8;
-    if (dsdaCharge > 0) {
-      currentY += 7;
-      drawRow(`${hotelSettings.additional_charge_name || 'Additional Charge'}:`, `Rs. ${dsdaCharge.toFixed(2)}`, currentY);
-    }
 
     currentY += 10;
     doc.setDrawColor(primaryColor);
@@ -2417,8 +2485,7 @@ export default function App() {
       "Taxable Value (Base Price)", 
       "CGST", 
       "SGST", 
-      "IGST", 
-      "Additional Charges",
+      "IGST",
       "Total Invoice Value"
     ]);
 
@@ -2426,7 +2493,6 @@ export default function App() {
     let totalCgst = 0;
     let totalSgst = 0;
     let totalIgst = 0;
-    let totalAdditional = 0;
     let totalGrand = 0;
 
     filteredBills.forEach(bill => {
@@ -2457,7 +2523,6 @@ export default function App() {
       totalCgst += cgst;
       totalSgst += sgst;
       totalIgst += igst;
-      totalAdditional += bill.dsda_charge;
       totalGrand += bill.total_amount;
 
       aoaData.push([
@@ -2473,7 +2538,6 @@ export default function App() {
         cgst.toFixed(2),
         sgst.toFixed(2),
         igst.toFixed(2),
-        bill.dsda_charge.toFixed(2),
         bill.total_amount.toFixed(2)
       ]);
     });
@@ -2488,7 +2552,6 @@ export default function App() {
       totalCgst.toFixed(2),
       totalSgst.toFixed(2),
       totalIgst.toFixed(2),
-      totalAdditional.toFixed(2),
       totalGrand.toFixed(2)
     ]);
 
@@ -2508,7 +2571,6 @@ export default function App() {
       { wch: 12 }, // CGST
       { wch: 12 }, // SGST
       { wch: 12 }, // IGST
-      { wch: 18 }, // Additional
       { wch: 20 }, // Total
     ];
     ws['!cols'] = colWidths;
@@ -2592,7 +2654,6 @@ export default function App() {
                 
                 let basePriceDaily = 0;
                 let gstDaily = 0;
-                let dsdaDaily = 0;
 
                 const totalBasePricePerNight = roomsInBill.reduce((sum: number, r: any) => sum + (Number(r.room_price) || 0), 0);
                 const specificRoomPrice = thisRoomObj ? (Number(thisRoomObj.room_price) || 0) : 0;
@@ -2602,18 +2663,15 @@ export default function App() {
                   if (totalBasePricePerNight > 0) {
                     const ratio = specificRoomPrice / totalBasePricePerNight;
                     gstDaily = (b.gst_amount / nights) * ratio;
-                    dsdaDaily = (b.dsda_charge / nights) * ratio;
                   } else {
                     const roomCount = roomsInBill.length || 1;
                     gstDaily = b.gst_amount / (nights * roomCount);
-                    dsdaDaily = b.dsda_charge / (nights * roomCount);
                   }
                 } else {
                   const roomCount = roomsInBill.length || 1;
                   const dailyShare = 1 / (nights * roomCount);
                   basePriceDaily = b.base_price * dailyShare;
                   gstDaily = b.gst_amount * dailyShare;
-                  dsdaDaily = b.dsda_charge * dailyShare;
                 }
                 
                 roomRate += basePriceDaily;
@@ -2623,7 +2681,7 @@ export default function App() {
                   roomSgst += gstDaily / 2;
                 }
                 
-                roomTotal += basePriceDaily + gstDaily + dsdaDaily;
+                roomTotal += basePriceDaily + gstDaily;
               }
             }
           } catch (e) {
@@ -2689,7 +2747,7 @@ export default function App() {
     };
     const primaryColor = themeColors[hotelSettings.theme] || '#059669';
     const nights = calculateNights(booking.check_in, booking.check_out);
-    const additionalCharge = includeAdditionalCharges ? (booking.dsda_charge || 0) : 0;
+    const additionalCharge = 0;
     
     const roomRows = groupBookings.map((b, idx) => {
       const roomTotal = b.room_price * nights;
@@ -2839,16 +2897,6 @@ export default function App() {
 
     // Table
     const tableBody = [...roomRows];
-    if (includeAdditionalCharges && additionalCharge > 0) {
-      tableBody.push([
-        (roomRows.length + 1).toString(),
-        hotelSettings.additional_charge_name || 'Additional Charge',
-        '996311',
-        '1',
-        `Rs. ${additionalCharge}`,
-        `Rs. ${additionalCharge}`
-      ]);
-    }
 
     let startTableY = 95;
     if (compName) startTableY += 5;
@@ -3085,8 +3133,7 @@ export default function App() {
 
   const downloadReceipt = () => {
     if (!lastBookingDetails) return;
-    const dsdaCharge = parseFloat(hotelSettings.dsda_charge || '0');
-    const totalAmount = Math.round(lastBookedRooms.reduce((acc, curr) => acc + ((customPrices[curr.id] || curr.price) * calculateNights(lastBookingDetails.checkIn, lastBookingDetails.checkOut)), 0) + dsdaCharge);
+    const totalAmount = Math.round(lastBookedRooms.reduce((acc, curr) => acc + ((customPrices[curr.id] || curr.price) * calculateNights(lastBookingDetails.checkIn, lastBookingDetails.checkOut)), 0));
     const content = `
 ${hotelSettings.hotel_name.toUpperCase()} BOOKING RECEIPT
 -------------------------
@@ -3109,7 +3156,6 @@ Plan: ${lastBookingDetails.selectedPlan}
 ROOMS
 ${lastBookedRooms.map(r => `Room (${r.type}): Rs. ${customPrices[r.id] || r.price}/day - Total: Rs. ${(customPrices[r.id] || r.price) * calculateNights(lastBookingDetails.checkIn, lastBookingDetails.checkOut)}`).join('\n')}
 
-${dsdaCharge > 0 ? `${hotelSettings.additional_charge_name || 'Additional Charge'}: Rs. ${dsdaCharge}\n` : ''}
 TOTAL AMOUNT: Rs. ${totalAmount}
 -------------------------
 Thank you for choosing ${hotelSettings.hotel_name}!
@@ -3127,8 +3173,7 @@ Thank you for choosing ${hotelSettings.hotel_name}!
 
   const shareReceipt = async () => {
     if (!lastBookingDetails) return;
-    const dsdaCharge = parseFloat(hotelSettings.dsda_charge || '0');
-    const totalAmount = lastBookedRooms.reduce((acc, curr) => acc + ((customPrices[curr.id] || curr.price) * calculateNights(lastBookingDetails.checkIn, lastBookingDetails.checkOut)), 0) + dsdaCharge;
+    const totalAmount = lastBookedRooms.reduce((acc, curr) => acc + ((customPrices[curr.id] || curr.price) * calculateNights(lastBookingDetails.checkIn, lastBookingDetails.checkOut)), 0);
     const shareData = {
       title: `${hotelSettings.hotel_name} Booking Receipt`,
       text: `${hotelSettings.hotel_name} Booking Confirmed!\nID: ${lastBookingDetails.bookingId}\nGuest: ${lastBookingDetails.guestName}\nTotal: Rs. ${totalAmount}`,
@@ -3159,8 +3204,362 @@ Thank you for choosing ${hotelSettings.hotel_name}!
     all_bills: { section: 'Finance', title: 'Invoices & Reports' },
     settings: { section: 'Admin', title: 'Settings' },
   };
-  const currentMeta = viewMeta[activeView];
-  const pendingUnbilledCount = allBookings.filter(b => b.status === 'confirmed' && !b.is_billed).length;
+  const currentMeta =
+    currentUser?.role === 'HOUSE_KEEPING'
+      ? { section: 'Housekeeping', title: 'Room List' }
+      : viewMeta[activeView];
+
+  const handleAuthenticated = (user: StaffUser, token: string) => {
+    setApiAuthToken(token);
+    authTokenRef.current = token;
+    setAuthToken(token);
+    setCurrentUser(user);
+    const allowed = ROLE_ALLOWED_VIEWS[user.role] || [];
+    if (!allowed.includes(activeView)) {
+      setActiveView('dashboard');
+    }
+  };
+
+  const handleLogout = () => {
+    apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+    setApiAuthToken(null);
+    authTokenRef.current = null;
+    setAuthToken(null);
+    setCurrentUser(null);
+    setMobileNavOpen(false);
+    setRooms([]);
+    setAllBookings([]);
+    setAllBills([]);
+    setGuests([]);
+  };
+
+  if (!currentUser || !authToken) {
+    return (
+      <StaffAuthGate
+        hotelName={
+          hotelSettings.hotel_name && hotelSettings.hotel_name !== 'LuxeStay'
+            ? hotelSettings.hotel_name
+            : 'Golden Peacock'
+        }
+        logoUrl={hotelSettings.logo_url}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
+  }
+
+  const allowedViews = ROLE_ALLOWED_VIEWS[currentUser.role] || [];
+  const isManagerOrGM =
+    currentUser.role === 'GENERAL_MANAGER' || currentUser.role === 'MANAGER';
+  const isHouseKeeping = currentUser.role === 'HOUSE_KEEPING';
+
+  const renderPastBillsReportsSection = (mode: 'full' | 'normal_only' = 'full') => {
+    const filteredBills = allBills.filter((b) => {
+      const matchesSearch =
+        b.guest_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        b.invoice_id.toLowerCase().includes(searchQuery.toLowerCase());
+      if (mode === 'normal_only') {
+        return b.bill_type === 'Normal' && matchesSearch;
+      }
+      const matchesMonth = b.check_in.startsWith(selectedBillMonth);
+      return matchesSearch && matchesMonth;
+    });
+
+    const totalSale = filteredBills.reduce((sum, b) => sum + (Number(b.total_amount) || 0), 0);
+    const totalGST = filteredBills.reduce((sum, b) => sum + (Number(b.gst_amount) || 0), 0);
+    const totalWithoutGST = totalSale - totalGST;
+
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div>
+            <h3 className="text-xl sm:text-2xl font-bold tracking-tight">
+              {mode === 'normal_only' ? 'Previous Normal Bills' : 'Past Bills, ZIP Archive & Reports'}
+            </h3>
+            <p className="text-black/40 text-sm mt-0.5">
+              {mode === 'normal_only'
+                ? 'View, edit, or download previously generated normal bills.'
+                : 'Download monthly or full bill ZIP archives, GST/occupancy Excel sheets, PDF reports, and past invoices.'}
+            </p>
+          </div>
+
+          {mode === 'full' && (
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="flex items-center gap-2 bg-white px-3.5 h-10 rounded-xl border border-slate-200 shadow-xs">
+                <Calendar size={16} className="text-slate-400" />
+                <input
+                  type="month"
+                  value={selectedBillMonth}
+                  onChange={(e) => setSelectedBillMonth(e.target.value)}
+                  className="bg-transparent border-none outline-none text-xs font-bold"
+                />
+              </div>
+
+              <button
+                onClick={() => generateMonthlyReportPDF(selectedBillMonth)}
+                className="h-10 px-4 bg-primary/10 text-primary rounded-xl text-xs font-bold hover:bg-primary/20 transition-all flex items-center gap-1.5"
+              >
+                <Download size={15} />
+                PDF Report
+              </button>
+
+              <button
+                onClick={() => downloadBillsAsZip(filteredBills, `Bills_${selectedBillMonth}`)}
+                disabled={isZipping}
+                className="h-10 px-4 bg-amber-500 text-white rounded-xl text-xs font-bold hover:bg-amber-600 transition-all flex items-center gap-1.5 shadow-sm disabled:opacity-50"
+                title="Download selected month bills in a ZIP folder"
+              >
+                <Archive size={15} />
+                {isZipping ? 'Zipping...' : 'Month Bills (ZIP)'}
+              </button>
+
+              <button
+                onClick={() => downloadBillsAsZip(allBills, 'Hotel_Bills_All_History')}
+                disabled={isZipping}
+                className="h-10 px-4 bg-amber-700 text-white rounded-xl text-xs font-bold hover:bg-amber-800 transition-all flex items-center gap-1.5 shadow-sm disabled:opacity-50"
+                title="Download all bills history in a ZIP folder"
+              >
+                <FolderArchive size={15} />
+                {isZipping ? 'Zipping...' : 'All Bills (ZIP)'}
+              </button>
+
+              <button
+                onClick={() => generateMonthlyExcelReport(selectedBillMonth)}
+                className="h-10 px-4 bg-emerald-600 text-white rounded-xl text-xs font-bold hover:bg-emerald-700 transition-all flex items-center gap-1.5 shadow-sm"
+              >
+                <FileText size={15} />
+                Occupancy Excel
+              </button>
+
+              <button
+                onClick={() => generateTaxExcelReport(selectedBillMonth)}
+                className="h-10 px-4 bg-indigo-600 text-white rounded-xl text-xs font-bold hover:bg-indigo-700 transition-all flex items-center gap-1.5 shadow-sm"
+              >
+                <FileText size={15} />
+                Tax/GST Excel
+              </button>
+
+              {isManagerOrGM && (
+                <>
+                  <button
+                    onClick={retrieveDeletedBookings}
+                    disabled={isRetrieving}
+                    className="h-10 px-4 bg-blue-50 text-blue-600 rounded-xl text-xs font-bold hover:bg-blue-100 transition-all flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <RefreshCw size={15} className={isRetrieving ? 'animate-spin' : ''} />
+                    {isRetrieving ? 'Retrieving...' : 'Retrieve Deleted'}
+                  </button>
+
+                  <button
+                    onClick={clearAllBills}
+                    className="h-10 px-4 bg-rose-50 text-rose-600 rounded-xl text-xs font-bold hover:bg-rose-100 transition-all flex items-center gap-1.5"
+                  >
+                    <Trash2 size={15} />
+                    Clear History
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+
+        {mode === 'full' && isZipping && (
+          <div className="bg-amber-50 border border-amber-200 text-amber-900 px-6 py-4 rounded-2xl flex items-center justify-between shadow-sm animate-pulse">
+            <div className="flex items-center gap-3">
+              <RefreshCw size={20} className="animate-spin text-amber-600" />
+              <div>
+                <p className="font-bold text-sm">Packaging Bills into ZIP Archive...</p>
+                <p className="text-xs text-amber-700">{zipProgress || 'Preparing PDFs...'}</p>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {mode === 'full' && (
+          <div className="grid grid-cols-1 md:grid-cols-3 bg-white rounded-xl border border-slate-200 overflow-hidden divide-y md:divide-y-0 md:divide-x divide-slate-200">
+            <div className="p-5">
+              <p className="text-xs font-medium text-slate-500 mb-1.5">Total Sale (Gross)</p>
+              <p className="font-mono text-2xl font-semibold text-slate-900 tabular-nums">
+                ₹{totalSale.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </p>
+              <p className="mt-1.5 text-xs text-slate-500 font-mono tabular-nums">
+                {filteredBills.length} {filteredBills.length === 1 ? 'invoice' : 'invoices'} in period
+              </p>
+            </div>
+
+            <div className="p-5">
+              <p className="text-xs font-medium text-slate-500 mb-1.5">Total GST Collected</p>
+              <p className="font-mono text-2xl font-semibold text-primary tabular-nums">
+                ₹{totalGST.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </p>
+              <p className="mt-1.5 text-xs text-slate-500">Tax liability summary</p>
+            </div>
+
+            <div className="p-5">
+              <p className="text-xs font-medium text-slate-500 mb-1.5">Net Sale (Excluding GST)</p>
+              <p className="font-mono text-2xl font-semibold text-emerald-700 tabular-nums">
+                ₹{totalWithoutGST.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </p>
+              <p className="mt-1.5 text-xs text-slate-500">Net room & package revenue</p>
+            </div>
+          </div>
+        )}
+
+        <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+          {filteredBills.length === 0 ? (
+            <div className="p-10 text-center text-sm text-slate-400">
+              {mode === 'normal_only'
+                ? 'No previous normal bills match your search.'
+                : 'No invoices found for the selected month.'}
+            </div>
+          ) : (
+            <>
+              {/* Mobile Invoice Cards */}
+              <div className="md:hidden divide-y divide-slate-100">
+                {filteredBills
+                  .slice()
+                  .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+                  .map((bill) => {
+                    const billRooms = (() => {
+                      try {
+                        return JSON.parse(bill.rooms_data || '[]');
+                      } catch {
+                        return [];
+                      }
+                    })();
+                    return (
+                      <div key={bill.id} className="p-4 space-y-2.5">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="font-mono text-xs font-semibold text-primary truncate">{bill.invoice_id}</p>
+                            <p className="font-semibold text-sm text-slate-900 truncate mt-0.5">{bill.guest_name}</p>
+                            <p className="text-xs text-slate-500 font-mono tabular-nums">
+                              {billRooms.map((r: any) => `#${r.room_number}`).join(', ')} · {bill.bill_type} · {formatDateDDMMYYYY(bill.check_in)}
+                            </p>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <p className="font-mono text-sm font-semibold text-slate-900 tabular-nums">
+                              {formatINR(Number(bill.total_amount) || 0, 0)}
+                            </p>
+                            {Number(bill.gst_amount) > 0 && (
+                              <p className="text-[11px] font-mono text-slate-500 tabular-nums">
+                                GST {formatINR(Number(bill.gst_amount), 0)}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 pt-1">
+                          <button
+                            onClick={() => setEditingBill(bill)}
+                            className="flex-1 h-9 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center justify-center gap-1.5"
+                          >
+                            <Pencil size={13} /> Edit
+                          </button>
+                          <button
+                            onClick={() => downloadBillFromHistory(bill)}
+                            className="flex-1 h-9 rounded-lg bg-primary text-white text-xs font-semibold hover:bg-primary-hover inline-flex items-center justify-center gap-1.5"
+                          >
+                            <Download size={13} /> PDF
+                          </button>
+                          {isManagerOrGM && (
+                            <button
+                              onClick={() => deleteBill(bill.id)}
+                              className="h-9 px-3 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 inline-flex items-center justify-center"
+                              title="Delete Bill"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+
+              {/* Desktop Invoice Table */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
+                      <th className="px-6 py-3">Invoice ID</th>
+                      <th className="px-4 py-3">Guest</th>
+                      <th className="px-4 py-3">Room(s)</th>
+                      <th className="px-4 py-3">Stay Dates</th>
+                      <th className="px-4 py-3 text-right">Amount / GST</th>
+                      <th className="px-6 py-3 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredBills
+                      .slice()
+                      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+                      .map((bill) => {
+                        const billRooms = (() => {
+                          try {
+                            return JSON.parse(bill.rooms_data || '[]');
+                          } catch {
+                            return [];
+                          }
+                        })();
+                        return (
+                          <tr key={bill.id} className="hover:bg-slate-50/70 transition-colors">
+                            <td className="px-6 py-3.5 whitespace-nowrap">
+                              <p className="font-mono text-xs font-semibold text-primary tabular-nums">{bill.invoice_id}</p>
+                            </td>
+                            <td className="px-4 py-3.5">
+                              <p className="font-semibold text-sm text-slate-900">{bill.guest_name}</p>
+                              <p className="text-xs text-slate-500 font-mono tabular-nums">{bill.guest_phone}</p>
+                            </td>
+                            <td className="px-4 py-3.5 whitespace-nowrap">
+                              <p className="font-mono font-medium text-sm text-slate-900 tabular-nums">{billRooms.map((r: any) => `#${r.room_number}`).join(', ')}</p>
+                              <p className="text-xs text-slate-500">{bill.bill_type} Bill</p>
+                            </td>
+                            <td className="px-4 py-3.5 whitespace-nowrap">
+                              <p className="text-xs font-mono font-medium text-slate-700 tabular-nums">{formatDateDDMMYYYY(bill.check_in)} – {formatDateDDMMYYYY(bill.check_out)}</p>
+                            </td>
+                            <td className="px-4 py-3.5 text-right whitespace-nowrap font-mono tabular-nums">
+                              <p className="text-sm font-semibold text-slate-900">{formatINR(Number(bill.total_amount) || 0)}</p>
+                              <p className="text-[11px] text-slate-500">GST {formatINR(Number(bill.gst_amount) || 0)}</p>
+                            </td>
+                            <td className="px-6 py-3.5 whitespace-nowrap">
+                              <div className="flex items-center justify-end gap-1.5">
+                                <button
+                                  onClick={() => setEditingBill(bill)}
+                                  className="px-2.5 py-1.5 border border-slate-200 bg-white hover:bg-slate-50 rounded-lg text-slate-700 text-xs font-semibold transition-colors inline-flex items-center gap-1"
+                                  title="Edit & Recalculate Invoice"
+                                >
+                                  <Pencil size={13} />
+                                  Edit
+                                </button>
+                                <button
+                                  onClick={() => downloadBillFromHistory(bill)}
+                                  className="p-2 hover:bg-primary-light rounded-lg text-primary hover:text-primary-hover transition-colors"
+                                  title="Download PDF"
+                                >
+                                  <Download size={16} />
+                                </button>
+                                {isManagerOrGM && (
+                                  <button
+                                    onClick={() => deleteBill(bill.id)}
+                                    className="p-2 hover:bg-rose-50 rounded-lg text-rose-400 hover:text-rose-600 transition-colors"
+                                    title="Delete Bill"
+                                  >
+                                    <Trash2 size={16} />
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div className="min-h-screen bg-[#f4f5f7] text-[#111827] font-sans selection:bg-primary-light flex">
@@ -3173,7 +3572,8 @@ Thank you for choosing ${hotelSettings.hotel_name}!
         isLive={isLive}
         isConnected={isConnected}
         isNetlify={isNetlify}
-        pendingBillsCount={pendingUnbilledCount}
+        currentUser={currentUser}
+        onLogout={handleLogout}
         mobileOpen={mobileNavOpen}
         onCloseMobile={() => setMobileNavOpen(false)}
       />
@@ -3198,20 +3598,24 @@ Thank you for choosing ${hotelSettings.hotel_name}!
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
-            <button
-              onClick={() => setShowManualBill(true)}
-              className="hidden sm:inline-flex h-9 px-3.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
-            >
-              <FileText size={14} strokeWidth={1.75} />
-              <span>Manual Bill</span>
-            </button>
-            <button
-              onClick={() => setActiveView('availability')}
-              className="h-9 px-3.5 rounded-lg bg-primary hover:bg-primary-hover text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 shadow-xs"
-            >
-              <Plus size={15} strokeWidth={2} />
-              <span>New Booking</span>
-            </button>
+            {!isHouseKeeping && (
+              <>
+                <button
+                  onClick={() => setShowManualBill(true)}
+                  className="hidden sm:inline-flex h-9 px-3.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <FileText size={14} strokeWidth={1.75} />
+                  <span>Manual Bill</span>
+                </button>
+                <button
+                  onClick={() => setActiveView('availability')}
+                  className="h-9 px-3.5 rounded-lg bg-primary hover:bg-primary-hover text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 shadow-xs"
+                >
+                  <Plus size={15} strokeWidth={2} />
+                  <span>New Booking</span>
+                </button>
+              </>
+            )}
           </div>
         </header>
 
@@ -3252,7 +3656,17 @@ Thank you for choosing ${hotelSettings.hotel_name}!
         )}
 
         <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-20 lg:py-8 lg:pb-8">
-          {activeView === 'dashboard' ? (
+          {activeView === 'dashboard' && isHouseKeeping ? (
+            <HousekeepingView
+              rooms={rooms}
+              bookings={allBookings}
+              todayDate={getLocalDateString()}
+              formatDate={formatDateDDMMYYYY}
+              hkStatus={hkStatus}
+              savingStatus={savingHkStatus}
+              onToggleDone={toggleHkTaskDone}
+            />
+          ) : activeView === 'dashboard' ? (
             <OverviewDashboard
               hotelName={hotelSettings.hotel_name || 'Golden Peacock'}
               hotelAddress={hotelSettings.hotel_address || ''}
@@ -3842,31 +4256,17 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                             </div>
                           </div>
 
-                          <div className="grid grid-cols-2 gap-4">
-                            <div className="space-y-2">
-                              <label className="text-xs font-bold uppercase tracking-wider text-black/40 flex items-center gap-2">
-                                <CreditCard size={14} /> {hotelSettings.additional_charge_name || 'Additional Charge'} (Rs.)
-                              </label>
-                              <input 
-                                type="number" 
-                                min="0"
-                                value={dsdaCharge}
-                                onChange={(e) => setDsdaCharge(e.target.value)}
-                                className="w-full h-12 px-4 rounded-xl bg-white border-primary-light focus:border-primary focus:ring-0 transition-all outline-none shadow-sm"
-                              />
-                            </div>
-                            <div className="space-y-2">
-                              <label className="text-xs font-bold uppercase tracking-wider text-black/40 flex items-center gap-2">
-                                <CreditCard size={14} /> Advance Payment (Rs.)
-                              </label>
-                              <input 
-                                type="number" 
-                                min="0"
-                                value={advancePayment}
-                                onChange={(e) => setAdvancePayment(e.target.value)}
-                                className="w-full h-12 px-4 rounded-xl bg-white border-primary-light focus:border-primary focus:ring-0 transition-all outline-none shadow-sm"
-                              />
-                            </div>
+                          <div className="space-y-2">
+                            <label className="text-xs font-bold uppercase tracking-wider text-black/40 flex items-center gap-2">
+                              <CreditCard size={14} /> Advance Payment (Rs.)
+                            </label>
+                            <input 
+                              type="number" 
+                              min="0"
+                              value={advancePayment}
+                              onChange={(e) => setAdvancePayment(e.target.value)}
+                              className="w-full h-12 px-4 rounded-xl bg-white border-primary-light focus:border-primary focus:ring-0 transition-all outline-none shadow-sm"
+                            />
                           </div>
 
                           <button 
@@ -3962,16 +4362,13 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                         <div>
                           <p className="text-[10px] font-bold uppercase tracking-widest opacity-60">Total Amount</p>
                           <p className="text-3xl font-bold">
-                            Rs. {lastBookedRooms.reduce((acc, curr) => acc + ((lastBookingDetails.bookedPrices[curr.id] ?? curr.price) * calculateNights(lastBookingDetails.checkIn, lastBookingDetails.checkOut)), 0) + (lastBookingDetails.dsdaCharge || 0)}
+                            Rs. {lastBookedRooms.reduce((acc, curr) => acc + ((lastBookingDetails.bookedPrices[curr.id] ?? curr.price) * calculateNights(lastBookingDetails.checkIn, lastBookingDetails.checkOut)), 0)}
                           </p>
-                          {(lastBookingDetails.dsdaCharge || 0) > 0 && (
-                            <p className="text-[10px] opacity-60 mt-1">Includes Rs. {lastBookingDetails.dsdaCharge} {hotelSettings.additional_charge_name || 'Additional Charge'}</p>
-                          )}
                           {(lastBookingDetails.advancePayment || 0) > 0 && (
                             <div className="mt-2 space-y-1">
                               <p className="text-[10px] text-emerald-300 font-bold">Advance Paid: Rs. {lastBookingDetails.advancePayment}</p>
                               <p className="text-[10px] opacity-60">Balance: Rs. {
-                                (lastBookedRooms.reduce((acc, curr) => acc + ((lastBookingDetails.bookedPrices[curr.id] ?? curr.price) * calculateNights(lastBookingDetails.checkIn, lastBookingDetails.checkOut)), 0) + (lastBookingDetails.dsdaCharge || 0)) - (lastBookingDetails.advancePayment || 0)
+                                lastBookedRooms.reduce((acc, curr) => acc + ((lastBookingDetails.bookedPrices[curr.id] ?? curr.price) * calculateNights(lastBookingDetails.checkIn, lastBookingDetails.checkOut)), 0) - (lastBookingDetails.advancePayment || 0)
                               }</p>
                             </div>
                           )}
@@ -4103,14 +4500,16 @@ Thank you for choosing ${hotelSettings.hotel_name}!
               </div>
               
               <div className="flex flex-wrap items-center gap-4">
-                <button 
-                  onClick={retrieveDeletedBookings}
-                  disabled={isRetrieving}
-                  className="h-12 px-6 bg-emerald-50 text-emerald-600 rounded-xl font-bold hover:bg-emerald-100 transition-all flex items-center gap-2 disabled:opacity-50"
-                >
-                  <RefreshCw size={18} className={isRetrieving ? 'animate-spin' : ''} />
-                  {isRetrieving ? 'Retrieving...' : 'Retrieve Deleted'}
-                </button>
+                {isManagerOrGM && (
+                  <button 
+                    onClick={retrieveDeletedBookings}
+                    disabled={isRetrieving}
+                    className="h-12 px-6 bg-emerald-50 text-emerald-600 rounded-xl font-bold hover:bg-emerald-100 transition-all flex items-center gap-2 disabled:opacity-50"
+                  >
+                    <RefreshCw size={18} className={isRetrieving ? 'animate-spin' : ''} />
+                    {isRetrieving ? 'Retrieving...' : 'Retrieve Deleted'}
+                  </button>
+                )}
                 <div className="flex items-center gap-2 bg-white p-1 rounded-xl border border-black/5 shadow-sm">
                   <div className="px-3">
                     <p className="text-[10px] font-bold uppercase tracking-widest text-black/40">From</p>
@@ -4344,7 +4743,7 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                                   const folio = folioLedger[fKey];
                                   const extrasTotal = (folio?.charges || []).reduce((s, c) => s + c.qty * c.unit_price, 0);
                                   const ledgerPaid = (folio?.payments || []).reduce((s, p) => s + p.amount, 0);
-                                  const gross = booking.room_price * nights + (booking.dsda_charge || 0) + extrasTotal;
+                                  const gross = booking.room_price * nights + extrasTotal;
                                   const paid = (booking.advance_payment || 0) + ledgerPaid;
                                   const due = Math.max(0, gross - paid);
                                   return (
@@ -4658,64 +5057,110 @@ Thank you for choosing ${hotelSettings.hotel_name}!
             animate={{ opacity: 1, y: 0 }}
             className="space-y-8"
           >
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
               <div>
-                <h2 className="text-3xl font-bold tracking-tight">Billing Center</h2>
-                <p className="text-black/40 mt-1">Generate Normal and GST bills for your guests.</p>
+                <h2 className="text-3xl font-bold tracking-tight">Billing Desk</h2>
+                <p className="text-black/40 mt-1">
+                  Switch between GST Billing (with past bills, ZIP archive & reports) and Normal Bill generation.
+                </p>
               </div>
-              
-              <div className="flex items-center gap-4">
-                <div className="flex items-center bg-white rounded-xl border border-black/5 shadow-sm overflow-hidden h-12">
-                  <div className="px-3 border-r border-black/5">
-                    <p className="text-[10px] font-bold uppercase tracking-widest text-black/40">Bill Date</p>
-                    <input 
-                      type="date" 
+
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex items-center bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden h-11">
+                  <div className="px-3 border-r border-slate-200">
+                    <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Bill Date</p>
+                    <input
+                      type="date"
                       value={billDate}
                       onChange={(e) => setBillDate(e.target.value)}
                       className="text-xs bg-transparent border-none focus:ring-0 p-0"
                     />
                   </div>
-                  <div className="px-3 bg-primary/5">
+                  <div className="px-3 bg-primary/5 h-full flex flex-col justify-center">
                     <p className="text-[10px] font-bold text-primary uppercase tracking-widest">Active Date</p>
                     <p className="text-[10px] font-bold text-primary">{formatDateDDMMYYYY(billDate)}</p>
                   </div>
                 </div>
-                <button 
+                <button
                   onClick={() => setShowManualBill(true)}
-                  className="h-12 px-6 bg-primary text-white rounded-xl font-bold hover:bg-primary-hover transition-all flex items-center gap-2 shadow-lg shadow-primary/20"
+                  className="h-11 px-5 bg-primary text-white rounded-xl text-sm font-bold hover:bg-primary-hover transition-all flex items-center gap-2 shadow-sm"
                 >
-                  <Plus size={20} />
+                  <Plus size={18} />
                   Create Manual Bill
                 </button>
                 <div className="relative">
-                  <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-black/30" size={18} />
-                  <input 
-                    type="text" 
-                    placeholder="Search guest or room..."
+                  <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
+                  <input
+                    type="text"
+                    placeholder="Search guest, room, or invoice..."
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    className="h-12 pl-12 pr-6 rounded-xl bg-white border border-black/5 focus:border-primary focus:ring-0 transition-all outline-none w-64 shadow-sm"
+                    className="h-11 pl-10 pr-4 rounded-xl bg-white border border-slate-200 focus:border-primary focus:ring-0 transition-all outline-none w-full sm:w-64 text-sm shadow-xs"
                   />
                 </div>
               </div>
             </div>
 
+            {/* Two-Tab Switcher: GST Billing vs Normal Bill */}
+            <div className="inline-flex p-1 bg-slate-200/70 rounded-xl border border-slate-200">
+              <button
+                type="button"
+                onClick={() => setBillingTab('gst')}
+                className={`px-5 py-2.5 rounded-lg text-sm font-semibold transition-all inline-flex items-center gap-2 ${
+                  billingTab === 'gst'
+                    ? 'bg-white text-primary shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <FileText size={16} />
+                GST Billing
+              </button>
+              <button
+                type="button"
+                onClick={() => setBillingTab('normal')}
+                className={`px-5 py-2.5 rounded-lg text-sm font-semibold transition-all inline-flex items-center gap-2 ${
+                  billingTab === 'normal'
+                    ? 'bg-white text-primary shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Printer size={16} />
+                Normal Bill
+              </button>
+            </div>
+
+            {/* Unbilled Stays Generator for the Active Tab */}
             <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+              <div className="px-6 py-4 border-b border-slate-100 bg-slate-50/70 flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    {billingTab === 'gst' ? 'Generate GST Bills' : 'Generate Normal Bills'}
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    {billingTab === 'gst'
+                      ? 'Select a confirmed stay to open its folio or generate a GST tax invoice.'
+                      : 'Select a confirmed stay to open its folio or generate a normal bill.'}
+                  </p>
+                </div>
+              </div>
+
               {/* Mobile Cards */}
               <div className="md:hidden divide-y divide-slate-100">
                 {allBookings
-                  .filter(b =>
-                    !b.is_billed && b.status === 'confirmed' && (
-                      b.guest_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                      b.room_number.toLowerCase().includes(searchQuery.toLowerCase())
-                    )
+                  .filter(
+                    (b) =>
+                      !b.is_billed &&
+                      b.status === 'confirmed' &&
+                      (b.guest_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                        b.room_number.toLowerCase().includes(searchQuery.toLowerCase()))
                   )
                   .sort((a, b) => new Date(b.check_in).getTime() - new Date(a.check_in).getTime())
-                  .map(booking => {
+                  .map((booking) => {
                     const nights = calculateNights(booking.check_in, booking.check_out);
                     const fKey = booking.booking_id || String(booking.id);
                     const folio = folioLedger[fKey];
-                    const summary = computeGroupFolioSummary([booking], folio, includeDsdaMap[booking.id] ?? true, 'GST');
+                    const mode = billingTab === 'gst' ? 'GST' : 'Normal';
+                    const summary = computeGroupFolioSummary([booking], folio, mode);
                     return (
                       <div key={booking.id} className="p-4 space-y-3">
                         <div className="flex items-start justify-between gap-3">
@@ -4739,24 +5184,27 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                           >
                             <Wallet size={13} /> Folio
                           </button>
-                          <button
-                            onClick={() => {
-                              downloadReceiptForBooking(booking, includeDsdaMap[booking.id] ?? true, undefined, false, true, billDate);
-                              alert("Normal Bill generated and saved to All Bills history.");
-                            }}
-                            className="flex-1 h-9 rounded-lg bg-slate-100 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5"
-                          >
-                            <Printer size={13} /> Normal
-                          </button>
-                          <button
-                            onClick={() => {
-                              generateGSTBillPDF(booking, includeDsdaMap[booking.id] ?? true, undefined, false, true, billDate);
-                              alert("GST Bill generated and saved to All Bills history.");
-                            }}
-                            className="flex-1 h-9 rounded-lg bg-primary text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5"
-                          >
-                            <FileText size={13} /> GST
-                          </button>
+                          {billingTab === 'gst' ? (
+                            <button
+                              onClick={() => {
+                                generateGSTBillPDF(booking, false, undefined, false, true, billDate);
+                                alert('GST Bill generated and saved to bill history.');
+                              }}
+                              className="flex-1 h-9 rounded-lg bg-primary text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5"
+                            >
+                              <FileText size={13} /> GST Bill
+                            </button>
+                          ) : (
+                            <button
+                              onClick={() => {
+                                downloadReceiptForBooking(booking, false, undefined, false, true, billDate);
+                                alert('Normal Bill generated and saved to bill history.');
+                              }}
+                              className="flex-1 h-9 rounded-lg bg-primary text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5"
+                            >
+                              <Printer size={13} /> Normal Bill
+                            </button>
+                          )}
                         </div>
                       </div>
                     );
@@ -4771,25 +5219,29 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                       <th className="px-6 py-3">Guest</th>
                       <th className="px-4 py-3">Room</th>
                       <th className="px-4 py-3">Stay Dates</th>
-                      <th className="px-4 py-3 text-right">Folio Total (GST)</th>
+                      <th className="px-4 py-3 text-right">
+                        {billingTab === 'gst' ? 'Folio Total (GST)' : 'Folio Total (Normal)'}
+                      </th>
                       <th className="px-4 py-3 text-right">Paid / Due</th>
                       <th className="px-6 py-3 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {allBookings
-                      .filter(b => 
-                        !b.is_billed && b.status === 'confirmed' && (
-                          b.guest_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                          b.room_number.toLowerCase().includes(searchQuery.toLowerCase())
-                        )
+                      .filter(
+                        (b) =>
+                          !b.is_billed &&
+                          b.status === 'confirmed' &&
+                          (b.guest_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                            b.room_number.toLowerCase().includes(searchQuery.toLowerCase()))
                       )
                       .sort((a, b) => new Date(b.check_in).getTime() - new Date(a.check_in).getTime())
-                      .map(booking => {
+                      .map((booking) => {
                         const nights = calculateNights(booking.check_in, booking.check_out);
                         const fKey = booking.booking_id || String(booking.id);
                         const folio = folioLedger[fKey];
-                        const summary = computeGroupFolioSummary([booking], folio, includeDsdaMap[booking.id] ?? true, 'GST');
+                        const mode = billingTab === 'gst' ? 'GST' : 'Normal';
+                        const summary = computeGroupFolioSummary([booking], folio, mode);
                         return (
                           <tr key={booking.id} className="hover:bg-slate-50/70 transition-colors">
                             <td className="px-6 py-4">
@@ -4806,7 +5258,9 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                             </td>
                             <td className="px-4 py-4 text-right font-mono tabular-nums">
                               <p className="text-sm font-semibold text-slate-900">{formatINR(summary.grandTotal)}</p>
-                              <p className="text-[11px] text-slate-500">GST {formatINR(summary.totalGst)}</p>
+                              {billingTab === 'gst' && (
+                                <p className="text-[11px] text-slate-500">GST {formatINR(summary.totalGst)}</p>
+                              )}
                             </td>
                             <td className="px-4 py-4 text-right font-mono tabular-nums">
                               <p className="text-xs text-emerald-700 font-medium">Paid {formatINR(summary.totalPaid, 0)}</p>
@@ -4816,16 +5270,6 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                             </td>
                             <td className="px-6 py-4">
                               <div className="flex items-center justify-end gap-3">
-                                <label htmlFor={`dsda-${booking.id}`} className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer whitespace-nowrap">
-                                  <input 
-                                    type="checkbox"
-                                    id={`dsda-${booking.id}`}
-                                    checked={includeDsdaMap[booking.id] ?? true}
-                                    onChange={(e) => setIncludeDsdaMap({...includeDsdaMap, [booking.id]: e.target.checked})}
-                                    className="w-3.5 h-3.5 rounded border-slate-300 text-primary focus:ring-primary"
-                                  />
-                                  <span>{hotelSettings.additional_charge_name || 'DSDA'}</span>
-                                </label>
                                 <button
                                   onClick={() => setFolioBookingKey(fKey)}
                                   className="px-3 py-1.5 border border-slate-200 bg-white text-slate-700 rounded-lg text-xs font-semibold hover:bg-slate-50 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
@@ -4833,26 +5277,29 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                                   <Wallet size={13} />
                                   Folio
                                 </button>
-                                <button 
-                                  onClick={() => {
-                                    downloadReceiptForBooking(booking, includeDsdaMap[booking.id] ?? true, undefined, false, true, billDate);
-                                    alert("Normal Bill generated and saved to All Bills history.");
-                                  }}
-                                  className="px-3 py-1.5 bg-slate-100 text-slate-700 rounded-lg text-xs font-semibold hover:bg-slate-200 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
-                                >
-                                  <Printer size={13} />
-                                  Normal
-                                </button>
-                                <button 
-                                  onClick={() => {
-                                    generateGSTBillPDF(booking, includeDsdaMap[booking.id] ?? true, undefined, false, true, billDate);
-                                    alert("GST Bill generated and saved to All Bills history.");
-                                  }}
-                                  className="px-3 py-1.5 bg-primary text-white rounded-lg text-xs font-semibold hover:bg-primary-hover transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
-                                >
-                                  <FileText size={13} />
-                                  GST Bill
-                                </button>
+                                {billingTab === 'gst' ? (
+                                  <button
+                                    onClick={() => {
+                                      generateGSTBillPDF(booking, false, undefined, false, true, billDate);
+                                      alert('GST Bill generated and saved to bill history.');
+                                    }}
+                                    className="px-3.5 py-1.5 bg-primary text-white rounded-lg text-xs font-semibold hover:bg-primary-hover transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
+                                  >
+                                    <FileText size={13} />
+                                    GST Bill
+                                  </button>
+                                ) : (
+                                  <button
+                                    onClick={() => {
+                                      downloadReceiptForBooking(booking, false, undefined, false, true, billDate);
+                                      alert('Normal Bill generated and saved to bill history.');
+                                    }}
+                                    className="px-3.5 py-1.5 bg-primary text-white rounded-lg text-xs font-semibold hover:bg-primary-hover transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
+                                  >
+                                    <Printer size={13} />
+                                    Normal Bill
+                                  </button>
+                                )}
                               </div>
                             </td>
                           </tr>
@@ -4862,288 +5309,37 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                 </table>
               </div>
             </div>
+
+            {/* Bottom Section: GST Billing gets all past bills + ZIP + Reports; Normal Bill gets Normal bills history */}
+            {billingTab === 'gst'
+              ? renderPastBillsReportsSection('full')
+              : renderPastBillsReportsSection('normal_only')}
           </motion.div>
-        ) : activeView === 'all_bills' ? (() => {
-            const filteredBills = allBills.filter(b => {
-              const matchesSearch = b.guest_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                b.invoice_id.toLowerCase().includes(searchQuery.toLowerCase());
-              const matchesMonth = b.check_in.startsWith(selectedBillMonth);
-              return matchesSearch && matchesMonth;
-            });
-
-            const totalSale = filteredBills.reduce((sum, b) => sum + (Number(b.total_amount) || 0), 0);
-            const totalGST = filteredBills.reduce((sum, b) => sum + (Number(b.gst_amount) || 0), 0);
-            const totalWithoutGST = totalSale - totalGST;
-
-            return (
-              <motion.div
-                initial={{ opacity: 0, y: 20 }}
-                animate={{ opacity: 1, y: 0 }}
-                className="space-y-8"
-              >
-                <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
-                  <div>
-                    <h2 className="text-3xl font-bold tracking-tight">All Bills History</h2>
-                    <p className="text-black/40 mt-1">View and manage all generated bills and booking history.</p>
-                  </div>
-                  
-                  <div className="flex flex-wrap items-center gap-4">
-                    <div className="flex items-center gap-2 bg-white px-4 h-12 rounded-xl border border-black/5 shadow-sm">
-                      <Calendar size={18} className="text-black/30" />
-                      <input 
-                        type="month" 
-                        value={selectedBillMonth}
-                        onChange={(e) => setSelectedBillMonth(e.target.value)}
-                        className="bg-transparent border-none outline-none text-sm font-bold"
-                      />
-                    </div>
-
-                    <button 
-                      onClick={() => generateMonthlyReportPDF(selectedBillMonth)}
-                      className="h-12 px-6 bg-primary/10 text-primary rounded-xl font-bold hover:bg-primary/20 transition-all flex items-center gap-2"
-                    >
-                      <Download size={18} />
-                      PDF Report
-                    </button>
-
-                    <button 
-                      onClick={() => downloadBillsAsZip(filteredBills, `Bills_${selectedBillMonth}`)}
-                      disabled={isZipping}
-                      className="h-12 px-6 bg-amber-500 text-white rounded-xl font-bold hover:bg-amber-600 transition-all flex items-center gap-2 shadow-lg shadow-amber-500/20 disabled:opacity-50"
-                      title="Download selected month bills in a ZIP folder"
-                    >
-                      <Archive size={18} />
-                      {isZipping ? 'Zipping...' : 'Download Month Bills (ZIP)'}
-                    </button>
-
-                    <button 
-                      onClick={() => downloadBillsAsZip(allBills, 'Hotel_Bills_All_History')}
-                      disabled={isZipping}
-                      className="h-12 px-6 bg-amber-700 text-white rounded-xl font-bold hover:bg-amber-800 transition-all flex items-center gap-2 shadow-lg shadow-amber-700/20 disabled:opacity-50"
-                      title="Download all bills history in a ZIP folder"
-                    >
-                      <FolderArchive size={18} />
-                      {isZipping ? 'Zipping...' : 'Download All Bills (ZIP)'}
-                    </button>
-
-                    <button 
-                      onClick={() => generateMonthlyExcelReport(selectedBillMonth)}
-                      className="h-12 px-6 bg-emerald-600 text-white rounded-xl font-bold hover:bg-emerald-700 transition-all flex items-center gap-2 shadow-lg shadow-emerald-600/20"
-                    >
-                      <FileText size={18} />
-                      Occupancy Excel
-                    </button>
-
-                    <button 
-                      onClick={() => generateTaxExcelReport(selectedBillMonth)}
-                      className="h-12 px-6 bg-indigo-600 text-white rounded-xl font-bold hover:bg-indigo-700 transition-all flex items-center gap-2 shadow-lg shadow-indigo-600/20"
-                    >
-                      <FileText size={18} />
-                      Tax/GST Excel
-                    </button>
-
-                    <button 
-                      onClick={retrieveDeletedBookings}
-                      disabled={isRetrieving}
-                      className="h-12 px-6 bg-blue-50 text-blue-600 rounded-xl font-bold hover:bg-blue-100 transition-all flex items-center gap-2 disabled:opacity-50"
-                    >
-                      <RefreshCw size={18} className={isRetrieving ? 'animate-spin' : ''} />
-                      {isRetrieving ? 'Retrieving...' : 'Retrieve Deleted'}
-                    </button>
-
-                    <button 
-                      onClick={clearAllBills}
-                      className="h-12 px-6 bg-rose-50 text-rose-600 rounded-xl font-bold hover:bg-rose-100 transition-all flex items-center gap-2"
-                    >
-                      <Trash2 size={18} />
-                      Clear History
-                    </button>
-
-                    <div className="relative">
-                      <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-black/30" size={18} />
-                      <input 
-                        type="text" 
-                        placeholder="Search bills..."
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                        className="h-12 pl-12 pr-6 rounded-xl bg-white border border-black/5 focus:border-primary focus:ring-0 transition-all outline-none w-64 shadow-sm"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {isZipping && (
-                  <div className="bg-amber-50 border border-amber-200 text-amber-900 px-6 py-4 rounded-2xl flex items-center justify-between shadow-sm animate-pulse">
-                    <div className="flex items-center gap-3">
-                      <RefreshCw size={20} className="animate-spin text-amber-600" />
-                      <div>
-                        <p className="font-bold text-sm">Packaging Bills into ZIP Archive...</p>
-                        <p className="text-xs text-amber-700">{zipProgress || 'Preparing PDFs...'}</p>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* Summary Totals */}
-                <div className="grid grid-cols-1 md:grid-cols-3 bg-white rounded-xl border border-slate-200 overflow-hidden divide-y md:divide-y-0 md:divide-x divide-slate-200">
-                  <div className="p-6">
-                    <p className="text-xs font-medium text-slate-500 mb-2">Total Sale (Gross)</p>
-                    <p className="font-mono text-2xl font-semibold text-slate-900 tabular-nums">
-                      ₹{totalSale.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                    </p>
-                    <p className="mt-2 text-xs text-slate-500 font-mono tabular-nums">
-                      {filteredBills.length} {filteredBills.length === 1 ? 'invoice' : 'invoices'} in period
-                    </p>
-                  </div>
-                  
-                  <div className="p-6">
-                    <p className="text-xs font-medium text-slate-500 mb-2">Total GST Collected</p>
-                    <p className="font-mono text-2xl font-semibold text-primary tabular-nums">
-                      ₹{totalGST.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                    </p>
-                    <p className="mt-2 text-xs text-slate-500">Tax liability summary</p>
-                  </div>
-
-                  <div className="p-6">
-                    <p className="text-xs font-medium text-slate-500 mb-2">Net Sale (Excluding GST)</p>
-                    <p className="font-mono text-2xl font-semibold text-emerald-700 tabular-nums">
-                      ₹{totalWithoutGST.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                    </p>
-                    <p className="mt-2 text-xs text-slate-500">Net room & package revenue</p>
-                  </div>
-                </div>
-
-                <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-                  {/* Mobile Invoice Cards */}
-                  <div className="md:hidden divide-y divide-slate-100">
-                    {filteredBills
-                      .slice()
-                      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
-                      .map(bill => {
-                        const billRooms = (() => { try { return JSON.parse(bill.rooms_data || '[]'); } catch { return []; } })();
-                        return (
-                          <div key={bill.id} className="p-4 space-y-2.5">
-                            <div className="flex items-start justify-between gap-3">
-                              <div className="min-w-0">
-                                <p className="font-mono text-xs font-semibold text-primary truncate">{bill.invoice_id}</p>
-                                <p className="font-semibold text-sm text-slate-900 truncate mt-0.5">{bill.guest_name}</p>
-                                <p className="text-xs text-slate-500 font-mono tabular-nums">
-                                  {billRooms.map((r: any) => `#${r.room_number}`).join(', ')} · {bill.bill_type} · {formatDateDDMMYYYY(bill.check_in)}
-                                </p>
-                              </div>
-                              <div className="text-right shrink-0">
-                                <p className="font-mono text-sm font-semibold text-slate-900 tabular-nums">
-                                  {formatINR(Number(bill.total_amount) || 0, 0)}
-                                </p>
-                                {Number(bill.gst_amount) > 0 && (
-                                  <p className="text-[11px] font-mono text-slate-500 tabular-nums">
-                                    GST {formatINR(Number(bill.gst_amount), 0)}
-                                  </p>
-                                )}
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-2 pt-1">
-                              <button
-                                onClick={() => setEditingBill(bill)}
-                                className="flex-1 h-9 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center justify-center gap-1.5"
-                              >
-                                <Pencil size={13} /> Edit
-                              </button>
-                              <button
-                                onClick={() => downloadBillFromHistory(bill)}
-                                className="flex-1 h-9 rounded-lg bg-primary text-white text-xs font-semibold hover:bg-primary-hover inline-flex items-center justify-center gap-1.5"
-                              >
-                                <Download size={13} /> PDF
-                              </button>
-                              <button
-                                onClick={() => deleteBill(bill.id)}
-                                className="h-9 px-3 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 inline-flex items-center justify-center"
-                                title="Delete Bill"
-                              >
-                                <Trash2 size={14} />
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                  </div>
-
-                  {/* Desktop Invoice Table */}
-                  <div className="hidden md:block overflow-x-auto">
-                    <table className="w-full text-left">
-                      <thead>
-                        <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
-                          <th className="px-6 py-3">Invoice ID</th>
-                          <th className="px-4 py-3">Guest</th>
-                          <th className="px-4 py-3">Room(s)</th>
-                          <th className="px-4 py-3">Stay Dates</th>
-                          <th className="px-4 py-3 text-right">Amount / GST</th>
-                          <th className="px-6 py-3 text-right">Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {filteredBills
-                          .slice()
-                          .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
-                          .map(bill => {
-                        const billRooms = (() => { try { return JSON.parse(bill.rooms_data || '[]'); } catch { return []; } })();
-                        return (
-                          <tr key={bill.id} className="hover:bg-slate-50/70 transition-colors">
-                            <td className="px-6 py-3.5 whitespace-nowrap">
-                              <p className="font-mono text-xs font-semibold text-primary tabular-nums">{bill.invoice_id}</p>
-                            </td>
-                            <td className="px-4 py-3.5">
-                              <p className="font-semibold text-sm text-slate-900">{bill.guest_name}</p>
-                              <p className="text-xs text-slate-500 font-mono tabular-nums">{bill.guest_phone}</p>
-                            </td>
-                            <td className="px-4 py-3.5 whitespace-nowrap">
-                              <p className="font-mono font-medium text-sm text-slate-900 tabular-nums">{billRooms.map((r: any) => `#${r.room_number}`).join(', ')}</p>
-                              <p className="text-xs text-slate-500">{bill.bill_type} Bill</p>
-                            </td>
-                            <td className="px-4 py-3.5 whitespace-nowrap">
-                              <p className="text-xs font-mono font-medium text-slate-700 tabular-nums">{formatDateDDMMYYYY(bill.check_in)} – {formatDateDDMMYYYY(bill.check_out)}</p>
-                            </td>
-                            <td className="px-4 py-3.5 text-right whitespace-nowrap font-mono tabular-nums">
-                              <p className="text-sm font-semibold text-slate-900">{formatINR(Number(bill.total_amount) || 0)}</p>
-                              <p className="text-[11px] text-slate-500">GST {formatINR(Number(bill.gst_amount) || 0)}</p>
-                            </td>
-                            <td className="px-6 py-3.5 whitespace-nowrap">
-                              <div className="flex items-center justify-end gap-1.5">
-                                <button 
-                                  onClick={() => setEditingBill(bill)}
-                                  className="px-2.5 py-1.5 border border-slate-200 bg-white hover:bg-slate-50 rounded-lg text-slate-700 text-xs font-semibold transition-colors inline-flex items-center gap-1"
-                                  title="Edit & Recalculate Invoice"
-                                >
-                                  <Pencil size={13} />
-                                  Edit
-                                </button>
-                                <button 
-                                  onClick={() => downloadBillFromHistory(bill)}
-                                  className="p-2 hover:bg-primary-light rounded-lg text-primary hover:text-primary-hover transition-colors"
-                                  title="Download PDF"
-                                >
-                                  <Download size={16} />
-                                </button>
-                                <button 
-                                  onClick={() => deleteBill(bill.id)}
-                                  className="p-2 hover:bg-rose-50 rounded-lg text-rose-400 hover:text-rose-600 transition-colors"
-                                  title="Delete Bill"
-                                >
-                                  <Trash2 size={16} />
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
+        ) : activeView === 'all_bills' ? (
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="space-y-6"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h2 className="text-3xl font-bold tracking-tight">Invoices & Reports</h2>
+                <p className="text-black/40 mt-1">All past bills, ZIP archives, and Excel/PDF reports.</p>
+              </div>
+              <div className="relative">
+                <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
+                <input
+                  type="text"
+                  placeholder="Search bills..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="h-11 pl-10 pr-4 rounded-xl bg-white border border-slate-200 focus:border-primary focus:ring-0 transition-all outline-none w-full sm:w-64 text-sm shadow-xs"
+                />
+              </div>
+            </div>
+            {renderPastBillsReportsSection('full')}
           </motion.div>
-        );
-      })()
-        : activeView === 'settings' ? (
+        ) : activeView === 'settings' ? (
           <motion.div
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
@@ -5215,26 +5411,6 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                             {hotelSettings.theme === t.id && <CheckCircle2 size={16} className="text-white" />}
                           </button>
                         ))}
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-2 gap-4">
-                      <div className="space-y-2">
-                        <label className="text-[10px] font-bold uppercase tracking-widest text-black/40">Charge Name</label>
-                        <input 
-                          type="text"
-                          value={hotelSettings.additional_charge_name || 'DSDA Charge'}
-                          onChange={(e) => setHotelSettings({...hotelSettings, additional_charge_name: e.target.value})}
-                          className="w-full h-12 px-4 rounded-xl bg-black/5 border-transparent focus:bg-white focus:border-primary focus:ring-0 transition-all outline-none"
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <label className="text-[10px] font-bold uppercase tracking-widest text-black/40">Charge Amount (Rs.)</label>
-                        <input 
-                          type="number"
-                          value={hotelSettings.dsda_charge || '0'}
-                          onChange={(e) => setHotelSettings({...hotelSettings, dsda_charge: e.target.value})}
-                          className="w-full h-12 px-4 rounded-xl bg-black/5 border-transparent focus:bg-white focus:border-primary focus:ring-0 transition-all outline-none"
-                        />
                       </div>
                     </div>
                     <div className="grid grid-cols-2 gap-4">
@@ -5402,6 +5578,7 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                     </div>
                   </div>
                 </div>
+                <StaffAccessPanel currentUser={currentUser} />
               </div>
 
               <div className="lg:col-span-2">
@@ -6194,16 +6371,6 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                       </select>
                     </div>
                     <div className="space-y-1.5">
-                      <label className="text-xs font-bold text-gray-600 uppercase tracking-wider">DSDA Charge (Rs)</label>
-                      <input
-                        type="number"
-                        value={aiQuickForm.dsda_charge}
-                        onChange={(e) => setAiQuickForm({...aiQuickForm, dsda_charge: e.target.value})}
-                        className="w-full h-11 px-4 bg-gray-50 rounded-xl border border-gray-200 focus:bg-white focus:border-primary outline-none transition-all text-sm"
-                        placeholder="0"
-                      />
-                    </div>
-                    <div className="space-y-1.5">
                       <label className="text-xs font-bold text-gray-600 uppercase tracking-wider">Advance Paid (Rs)</label>
                       <input
                         type="number"
@@ -6726,34 +6893,12 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                     ))}
                   </div>
 
-                  <div className="grid grid-cols-2 gap-4">
-                    <div className="space-y-2">
-                      <label className="text-[10px] font-bold uppercase tracking-widest text-black/40">{hotelSettings.additional_charge_name || 'Additional Charge'}</label>
-                      <input 
-                        type="number"
-                        value={manualBillData.dsda_charge}
-                        onChange={(e) => setManualBillData({...manualBillData, dsda_charge: parseFloat(e.target.value) || 0})}
-                        className="w-full h-12 px-4 rounded-xl bg-black/5 border-transparent focus:bg-white focus:border-primary focus:ring-0 transition-all outline-none"
-                      />
-                    </div>
-                    <div className="flex items-center gap-3 pt-6">
-                      <input 
-                        type="checkbox"
-                        id="include_dsda"
-                        checked={manualBillData.include_dsda}
-                        onChange={(e) => setManualBillData({...manualBillData, include_dsda: e.target.checked})}
-                        className="w-5 h-5 rounded border-black/10 text-primary focus:ring-primary"
-                      />
-                      <label htmlFor="include_dsda" className="text-sm font-medium text-black/60">Include in Bill</label>
-                    </div>
-                  </div>
-
                   {manualBillQRCode && (
                     <div className="p-4 bg-primary/5 rounded-2xl border border-primary/10 flex items-center gap-4">
                       <img src={manualBillQRCode} alt="UPI QR Code" className="w-24 h-24 bg-white p-1 rounded-xl shadow-sm border border-primary/10" referrerPolicy="no-referrer" />
                       <div className="space-y-1">
                         <div className="text-[10px] font-bold uppercase tracking-widest text-primary">Live Payment Gateway</div>
-                        <div className="text-lg font-bold text-black">Rs. {Math.round(manualBillData.rooms.reduce((acc, curr) => acc + ((curr.room_price || 0) * calculateNights(manualBillData.check_in, manualBillData.check_out)), 0) + (manualBillData.include_dsda ? (manualBillData.dsda_charge || 0) : 0))}</div>
+                        <div className="text-lg font-bold text-black">Rs. {Math.round(manualBillData.rooms.reduce((acc, curr) => acc + ((curr.room_price || 0) * calculateNights(manualBillData.check_in, manualBillData.check_out)), 0))}</div>
                         <div className="text-xs font-semibold text-black/60">UPI ID: 9836264725@okbizaxis</div>
                         <div className="text-[10px] text-black/40">Guests can scan this QR code to pay instantly</div>
                       </div>
@@ -6781,12 +6926,12 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                             room_price: room.room_price,
                             check_in: manualBillData.check_in,
                             check_out: manualBillData.check_out,
-                            dsda_charge: idx === 0 ? manualBillData.dsda_charge : 0,
+                            dsda_charge: 0,
                             advance_payment: 0,
                             adults: 1,
                             children: 0
                           }));
-                          downloadReceiptForBooking(mockBookings[0], manualBillData.include_dsda, mockBookings, false, false, manualBillData.bill_date);
+                          downloadReceiptForBooking(mockBookings[0], false, mockBookings, false, false, manualBillData.bill_date);
                           alert("Manual Normal Bill saved to All Bills history & downloaded.");
                           const nextId = `MANUAL-${Date.now()}`;
                           setManualBookingId(nextId);
@@ -6817,12 +6962,12 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                             room_price: room.room_price,
                             check_in: manualBillData.check_in,
                             check_out: manualBillData.check_out,
-                            dsda_charge: idx === 0 ? manualBillData.dsda_charge : 0,
+                            dsda_charge: 0,
                             advance_payment: 0,
                             adults: 1,
                             children: 0
                           }));
-                          generateGSTBillPDF(mockBookings[0], manualBillData.include_dsda, mockBookings, false, false, manualBillData.bill_date);
+                          generateGSTBillPDF(mockBookings[0], false, mockBookings, false, false, manualBillData.bill_date);
                           alert("Manual GST Bill saved to All Bills history & downloaded.");
                           const nextId = `MANUAL-${Date.now()}`;
                           setManualBookingId(nextId);
@@ -6856,12 +7001,12 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                             room_price: room.room_price,
                             check_in: manualBillData.check_in,
                             check_out: manualBillData.check_out,
-                            dsda_charge: idx === 0 ? manualBillData.dsda_charge : 0,
+                            dsda_charge: 0,
                             advance_payment: 0,
                             adults: 1,
                             children: 0
                           }));
-                          downloadReceiptForBooking(mockBookings[0], manualBillData.include_dsda, mockBookings, false, true, manualBillData.bill_date);
+                          downloadReceiptForBooking(mockBookings[0], false, mockBookings, false, true, manualBillData.bill_date);
                           alert("Manual Normal Bill saved to All Bills history (without download).");
                           const nextId = `MANUAL-${Date.now()}`;
                           setManualBookingId(nextId);
@@ -6891,12 +7036,12 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                             room_price: room.room_price,
                             check_in: manualBillData.check_in,
                             check_out: manualBillData.check_out,
-                            dsda_charge: idx === 0 ? manualBillData.dsda_charge : 0,
+                            dsda_charge: 0,
                             advance_payment: 0,
                             adults: 1,
                             children: 0
                           }));
-                          generateGSTBillPDF(mockBookings[0], manualBillData.include_dsda, mockBookings, false, true, manualBillData.bill_date);
+                          generateGSTBillPDF(mockBookings[0], false, mockBookings, false, true, manualBillData.bill_date);
                           alert("Manual GST Bill saved to All Bills history (without download).");
                           const nextId = `MANUAL-${Date.now()}`;
                           setManualBookingId(nextId);
@@ -6997,12 +7142,9 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                       <p className="text-4xl font-bold text-primary">
                         Rs. {rooms
                           .filter(r => selectedRoomIds.includes(r.id))
-                          .reduce((acc, curr) => acc + ((customPrices[curr.id] ?? curr.price) * calculateNights(checkIn, checkOut)), 0) + parseFloat(dsdaCharge || '0')
+                          .reduce((acc, curr) => acc + ((customPrices[curr.id] ?? curr.price) * calculateNights(checkIn, checkOut)), 0)
                         }
                       </p>
-                      {parseFloat(dsdaCharge) > 0 && (
-                        <p className="text-[10px] text-black/40 mt-1">Includes Rs. {dsdaCharge} {hotelSettings.additional_charge_name || 'Additional Charge'}</p>
-                      )}
                       {parseFloat(advancePayment) > 0 && (
                         <p className="text-[10px] text-emerald-600 font-bold mt-1">Advance Payment: Rs. {advancePayment}</p>
                       )}
@@ -7010,9 +7152,9 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                   </div>
                   <div className="text-right text-[10px] text-black/30">
                     <p>Balance to pay: Rs. {
-                      (rooms
+                      rooms
                         .filter(r => selectedRoomIds.includes(r.id))
-                        .reduce((acc, curr) => acc + ((customPrices[curr.id] ?? curr.price) * calculateNights(checkIn, checkOut)), 0) + parseFloat(dsdaCharge || '0')) - parseFloat(advancePayment || '0')
+                        .reduce((acc, curr) => acc + ((customPrices[curr.id] ?? curr.price) * calculateNights(checkIn, checkOut)), 0) - parseFloat(advancePayment || '0')
                     }</p>
                     <p>Prices include all applicable taxes</p>
                   </div>
@@ -7143,7 +7285,6 @@ Thank you for choosing ${hotelSettings.hotel_name}!
           <StayFolioDrawer
             groupBookings={groupBookings}
             folio={folioLedger[folioBookingKey]}
-            additionalChargeName={hotelSettings.additional_charge_name || 'DSDA Charge'}
             formatDate={formatDateDDMMYYYY}
             saving={savingFolio}
             onClose={() => setFolioBookingKey(null)}
@@ -7153,11 +7294,11 @@ Thank you for choosing ${hotelSettings.hotel_name}!
               handleEditBooking(bk);
             }}
             onGenerateNormalBill={(lead, grp) => {
-              downloadReceiptForBooking(lead, true, grp, false, true, billDate);
+              downloadReceiptForBooking(lead, false, grp, false, true, billDate);
               alert("Normal Bill generated and saved to Invoices & Reports.");
             }}
             onGenerateGstBill={(lead, grp) => {
-              generateGSTBillPDF(lead, true, grp, false, true, billDate);
+              generateGSTBillPDF(lead, false, grp, false, true, billDate);
               alert("GST Bill generated and saved to Invoices & Reports.");
             }}
           />
@@ -7169,18 +7310,20 @@ Thank you for choosing ${hotelSettings.hotel_name}!
         <InvoiceEditorModal
           bill={editingBill}
           hotelStateCode={hotelSettings.state_code || '19'}
-          additionalChargeName={hotelSettings.additional_charge_name || 'DSDA Charge'}
           onClose={() => setEditingBill(null)}
           onSave={saveUpdatedInvoice}
         />
       )}
 
-      {/* Mobile Bottom Quick Navigation */}
-      <MobileBottomNav
-        activeView={activeView}
-        onNavigate={(view) => setActiveView(view)}
-        onOpenMenu={() => setMobileNavOpen(true)}
-      />
+      {/* Mobile Bottom Quick Navigation (hidden for single-view House Keeping) */}
+      {!isHouseKeeping && (
+        <MobileBottomNav
+          activeView={activeView}
+          allowedViews={allowedViews}
+          onNavigate={(view) => setActiveView(view)}
+          onOpenMenu={() => setMobileNavOpen(true)}
+        />
+      )}
     </div>
   );
 }

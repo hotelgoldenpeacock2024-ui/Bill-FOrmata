@@ -93,7 +93,7 @@ export const TapeChart: React.FC<TapeChartProps> = ({
     const key = booking.booking_id || String(booking.id);
     const group = bookingsByGroup.get(key) || [booking];
     const folio = folioLedger[key];
-    const summary = computeGroupFolioSummary(group, folio, true, 'Normal');
+    const summary = computeGroupFolioSummary(group, folio, 'Normal');
     if (booking.is_billed && summary.balanceDue <= 0) return { label: 'Settled', due: 0 };
     if (summary.balanceDue <= 0 && summary.grandTotal > 0) return { label: 'Paid', due: 0 };
     return { label: 'Due', due: summary.balanceDue };

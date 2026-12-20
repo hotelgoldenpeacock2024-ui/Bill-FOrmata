@@ -50,7 +50,6 @@ export function computeExtraChargesTotals(charges: FolioCharge[] = [], billType:
 export function computeGroupFolioSummary(
   groupBookings: PmsBooking[],
   folio?: StayFolio,
-  includeDsda = true,
   billType: 'GST' | 'Normal' = 'GST'
 ) {
   let roomSubtotal = 0;
@@ -66,16 +65,12 @@ export function computeGroupFolioSummary(
     }
   });
 
-  const dsda = includeDsda
-    ? groupBookings.reduce((max, b) => Math.max(max, Number(b.dsda_charge) || 0), 0)
-    : 0;
-
   const extra = computeExtraChargesTotals(folio?.charges || [], billType);
   const initialAdvance = groupBookings.reduce((sum, b) => sum + (Number(b.advance_payment) || 0), 0);
   const ledgerPaid = (folio?.payments || []).reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
   const totalPaid = initialAdvance + ledgerPaid;
 
-  const grossBeforeRound = roomSubtotal + roomGst + extra.subtotal + extra.gst + dsda;
+  const grossBeforeRound = roomSubtotal + roomGst + extra.subtotal + extra.gst;
   const grandTotal = Math.round(grossBeforeRound);
   const roundOff = grandTotal - grossBeforeRound;
   const balanceDue = Math.max(0, grandTotal - totalPaid);
@@ -83,7 +78,6 @@ export function computeGroupFolioSummary(
   return {
     roomSubtotal,
     roomGst,
-    dsda,
     extraSubtotal: extra.subtotal,
     extraGst: extra.gst,
     totalGst: roomGst + extra.gst,

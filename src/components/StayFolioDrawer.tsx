@@ -13,7 +13,6 @@ import { calculateNightsSafe, computeGroupFolioSummary, formatINR } from '../uti
 interface StayFolioDrawerProps {
   groupBookings: PmsBooking[];
   folio?: StayFolio;
-  additionalChargeName: string;
   formatDate: (d: string | Date) => string;
   saving?: boolean;
   onClose: () => void;
@@ -39,7 +38,6 @@ const PAYMENT_METHODS: PaymentMethod[] = ['UPI', 'Cash', 'Card', 'Bank Transfer'
 export const StayFolioDrawer: React.FC<StayFolioDrawerProps> = ({
   groupBookings,
   folio,
-  additionalChargeName,
   formatDate,
   saving = false,
   onClose,
@@ -55,7 +53,6 @@ export const StayFolioDrawer: React.FC<StayFolioDrawerProps> = ({
 
   const [tab, setTab] = useState<'summary' | 'charges' | 'payments'>('summary');
   const [billPreviewMode, setBillPreviewMode] = useState<'GST' | 'Normal'>('GST');
-  const [includeDsda, setIncludeDsda] = useState(true);
 
   // Add charge form
   const [chargeCategory, setChargeCategory] = useState<ChargeCategory>('Room Service');
@@ -73,8 +70,8 @@ export const StayFolioDrawer: React.FC<StayFolioDrawerProps> = ({
   const [payNote, setPayNote] = useState('');
 
   const summary = useMemo(
-    () => computeGroupFolioSummary(groupBookings, folio, includeDsda, billPreviewMode),
-    [groupBookings, folio, includeDsda, billPreviewMode]
+    () => computeGroupFolioSummary(groupBookings, folio, billPreviewMode),
+    [groupBookings, folio, billPreviewMode]
   );
 
   if (!lead) return null;
@@ -302,18 +299,6 @@ export const StayFolioDrawer: React.FC<StayFolioDrawerProps> = ({
                     <span className="font-mono tabular-nums text-slate-900">{formatINR(summary.extraSubtotal)}</span>
                   </div>
                 )}
-                <div className="flex items-center justify-between text-slate-600">
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={includeDsda}
-                      onChange={(e) => setIncludeDsda(e.target.checked)}
-                      className="rounded border-slate-300 text-primary focus:ring-primary"
-                    />
-                    <span>{additionalChargeName || 'DSDA Charge'}</span>
-                  </label>
-                  <span className="font-mono tabular-nums text-slate-900">{formatINR(summary.dsda)}</span>
-                </div>
                 {billPreviewMode === 'GST' && (
                   <>
                     <div className="flex justify-between text-slate-600">

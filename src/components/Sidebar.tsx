@@ -12,8 +12,10 @@ import {
   MessageSquareText,
   Hotel,
   X,
+  LogOut,
+  ShieldCheck,
 } from 'lucide-react';
-import { ActiveView } from './types';
+import { ActiveView, ROLE_ALLOWED_VIEWS, StaffUser } from './types';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface SidebarProps {
@@ -24,7 +26,8 @@ interface SidebarProps {
   isLive: boolean;
   isConnected: boolean;
   isNetlify: boolean;
-  pendingBillsCount: number;
+  currentUser: StaffUser;
+  onLogout: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
 }
@@ -35,7 +38,6 @@ interface NavGroup {
     id: ActiveView;
     label: string;
     icon: React.ComponentType<{ size?: number; strokeWidth?: number; className?: string }>;
-    count?: number;
   }[];
 }
 
@@ -47,15 +49,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isLive,
   isConnected,
   isNetlify,
-  pendingBillsCount,
+  currentUser,
+  onLogout,
   mobileOpen,
   onCloseMobile,
 }) => {
-  const navGroups: NavGroup[] = [
+  const allowedViews = ROLE_ALLOWED_VIEWS[currentUser.role] || [];
+
+  const allNavGroups: NavGroup[] = [
     {
-      label: 'Operations',
+      label: currentUser.role === 'HOUSE_KEEPING' ? 'Housekeeping' : 'Operations',
       items: [
-        { id: 'dashboard', label: 'Overview', icon: LayoutDashboard },
+        {
+          id: 'dashboard',
+          label: currentUser.role === 'HOUSE_KEEPING' ? 'Housekeeping List' : 'Overview',
+          icon: LayoutDashboard,
+        },
         { id: 'tape_chart', label: 'Tape Chart', icon: GanttChartSquare },
         { id: 'availability', label: 'Availability', icon: CalendarRange },
         { id: 'bookings', label: 'Reservations', icon: CalendarCheck2 },
@@ -72,12 +81,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
     {
       label: 'Finance & Admin',
       items: [
-        { id: 'billing', label: 'Billing Desk', icon: ReceiptText, count: pendingBillsCount > 0 ? pendingBillsCount : undefined },
+        { id: 'billing', label: 'Billing Desk', icon: ReceiptText },
         { id: 'all_bills', label: 'Invoices & Reports', icon: FileSpreadsheet },
         { id: 'settings', label: 'Settings', icon: Settings },
       ],
     },
   ];
+
+  const navGroups = allNavGroups
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => allowedViews.includes(item.id)),
+    }))
+    .filter((group) => group.items.length > 0);
 
   const todayFormatted = new Intl.DateTimeFormat('en-IN', {
     weekday: 'short',
@@ -151,15 +167,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       />
                       <span className="truncate">{item.label}</span>
                     </span>
-                    {item.count !== undefined && (
-                      <span
-                        className={`text-[11px] font-mono tabular-nums shrink-0 ${
-                          isActive ? 'text-white/90' : 'text-slate-400'
-                        }`}
-                      >
-                        {item.count}
-                      </span>
-                    )}
                   </button>
                 );
               })}
@@ -168,8 +175,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
         ))}
       </nav>
 
-      {/* Bottom Property Footer (Install prompt when eligible + connection status + date) */}
-      <div className="px-5 py-4 border-t border-white/[0.08] shrink-0">
+      {/* Bottom Property Footer (Role + Sign out + Install prompt + connection status + date) */}
+      <div className="px-5 py-4 border-t border-white/[0.08] shrink-0 space-y-3">
+        <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-white/[0.04] border border-white/[0.08]">
+          <div className="flex items-center gap-2 min-w-0">
+            <ShieldCheck size={14} className="text-[#d8b46a] shrink-0" />
+            <span className="text-xs font-medium text-slate-200 truncate">{currentUser.label}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              onCloseMobile();
+              onLogout();
+            }}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-slate-300 hover:text-white hover:bg-white/10 transition-colors shrink-0"
+            title="Sign out / Switch user"
+          >
+            <LogOut size={12} />
+            <span>Sign out</span>
+          </button>
+        </div>
         <PWAInstallButton />
         <div className="flex items-center justify-between text-xs text-slate-400">
           <span className="inline-flex items-center gap-2 font-medium">

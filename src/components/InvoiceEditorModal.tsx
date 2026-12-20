@@ -13,7 +13,6 @@ interface EditableRoomLine {
 interface InvoiceEditorModalProps {
   bill: PmsBill;
   hotelStateCode: string;
-  additionalChargeName: string;
   onClose: () => void;
   onSave: (updatedBill: PmsBill, downloadAfter: boolean) => Promise<void>;
 }
@@ -21,7 +20,6 @@ interface InvoiceEditorModalProps {
 export const InvoiceEditorModal: React.FC<InvoiceEditorModalProps> = ({
   bill,
   hotelStateCode,
-  additionalChargeName,
   onClose,
   onSave,
 }) => {
@@ -55,7 +53,6 @@ export const InvoiceEditorModal: React.FC<InvoiceEditorModalProps> = ({
   const [checkIn, setCheckIn] = useState((bill.check_in || '').split('T')[0]);
   const [checkOut, setCheckOut] = useState((bill.check_out || '').split('T')[0]);
   const [billDate, setBillDate] = useState((bill.created_at || bill.check_in || '').split('T')[0]);
-  const [dsdaCharge, setDsdaCharge] = useState(String(bill.dsda_charge ?? 0));
   const [rooms, setRooms] = useState<EditableRoomLine[]>(initialRooms);
   const [saving, setSaving] = useState(false);
 
@@ -75,8 +72,7 @@ export const InvoiceEditorModal: React.FC<InvoiceEditorModalProps> = ({
       }
     });
 
-    const dsda = parseFloat(dsdaCharge) || 0;
-    const rawTotal = basePrice + totalGst + dsda;
+    const rawTotal = basePrice + totalGst;
     const grandTotal = Math.round(rawTotal);
     const roundOff = grandTotal - rawTotal;
 
@@ -84,8 +80,8 @@ export const InvoiceEditorModal: React.FC<InvoiceEditorModalProps> = ({
     const sgst = interState ? 0 : totalGst / 2;
     const igst = interState ? totalGst : 0;
 
-    return { basePrice, totalGst, cgst, sgst, igst, dsda, roundOff, grandTotal };
-  }, [rooms, nights, billType, dsdaCharge, interState]);
+    return { basePrice, totalGst, cgst, sgst, igst, roundOff, grandTotal };
+  }, [rooms, nights, billType, interState]);
 
   const updateRoom = (idx: number, patch: Partial<EditableRoomLine>) => {
     setRooms((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
@@ -112,7 +108,7 @@ export const InvoiceEditorModal: React.FC<InvoiceEditorModalProps> = ({
         rooms_data: JSON.stringify(rooms),
         base_price: calc.basePrice,
         gst_amount: Number(calc.totalGst.toFixed(2)),
-        dsda_charge: calc.dsda,
+        dsda_charge: 0,
         total_amount: calc.grandTotal,
       };
       await onSave(updatedBill, downloadAfter);
@@ -274,8 +270,8 @@ export const InvoiceEditorModal: React.FC<InvoiceEditorModalProps> = ({
             </div>
           </div>
 
-          {/* Stay Dates + DSDA */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          {/* Stay Dates */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-slate-600 mb-1">Check-in Date</label>
               <input
@@ -291,17 +287,6 @@ export const InvoiceEditorModal: React.FC<InvoiceEditorModalProps> = ({
                 type="date"
                 value={checkOut}
                 onChange={(e) => setCheckOut(e.target.value)}
-                className="w-full h-10 px-3 rounded-lg border border-slate-200 bg-white font-mono text-sm outline-none focus:border-primary"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">{additionalChargeName || 'DSDA Charge'} (₹)</label>
-              <input
-                type="number"
-                min="0"
-                step="0.01"
-                value={dsdaCharge}
-                onChange={(e) => setDsdaCharge(e.target.value)}
                 className="w-full h-10 px-3 rounded-lg border border-slate-200 bg-white font-mono text-sm outline-none focus:border-primary"
               />
             </div>
@@ -398,12 +383,6 @@ export const InvoiceEditorModal: React.FC<InvoiceEditorModalProps> = ({
               <div className="flex justify-between text-xs text-slate-600">
                 <span>IGST (Inter-state)</span>
                 <span className="font-mono tabular-nums">{formatINR(calc.igst)}</span>
-              </div>
-            )}
-            {calc.dsda > 0 && (
-              <div className="flex justify-between text-xs text-slate-600">
-                <span>{additionalChargeName || 'DSDA Charge'}</span>
-                <span className="font-mono tabular-nums">{formatINR(calc.dsda)}</span>
               </div>
             )}
             {Math.abs(calc.roundOff) > 0.004 && (

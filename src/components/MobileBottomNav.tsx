@@ -10,16 +10,18 @@ import { ActiveView } from './types';
 
 interface MobileBottomNavProps {
   activeView: ActiveView;
+  allowedViews: ActiveView[];
   onNavigate: (view: ActiveView) => void;
   onOpenMenu: () => void;
 }
 
 export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   activeView,
+  allowedViews,
   onNavigate,
   onOpenMenu,
 }) => {
-  const items: {
+  const allItems: {
     id: ActiveView;
     label: string;
     icon: React.ComponentType<{ size?: number; strokeWidth?: number }>;
@@ -29,6 +31,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
     { id: 'bookings', label: 'Bookings', icon: CalendarCheck2 },
     { id: 'billing', label: 'Billing', icon: ReceiptText },
   ];
+  const items = allItems.filter((item) => allowedViews.includes(item.id));
 
   return (
     <nav

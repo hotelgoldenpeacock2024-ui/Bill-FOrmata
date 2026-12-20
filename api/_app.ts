@@ -1,4 +1,5 @@
 import express from "express";
+import crypto from "crypto";
 import { createClient } from "@supabase/supabase-js";
 import dotenv from "dotenv";
 import axios from "axios";
@@ -139,6 +140,359 @@ export const setBroadcast = (fn: (data: any) => void) => {
   broadcast = fn;
 };
 
+// ---- Staff Role Authentication & RBAC ----
+type StaffRole = 'GENERAL_MANAGER' | 'MANAGER' | 'FRONT_OFFICE' | 'HOUSE_KEEPING';
+
+const STAFF_ROLES: { id: StaffRole; label: string; description: string; envKey: string }[] = [
+  { id: 'GENERAL_MANAGER', label: 'General Manager', description: 'Full property, billing, reports, settings, and staff access', envKey: 'GENERAL_MANAGER_PASSWORD' },
+  { id: 'MANAGER', label: 'Manager', description: 'Operations, billing, reports, settings, and front desk team passwords', envKey: 'MANAGER_PASSWORD' },
+  { id: 'FRONT_OFFICE', label: 'Front Office', description: 'Reservations, guests, tape chart, and billing desk', envKey: 'FRONT_OFFICE_PASSWORD' },
+  { id: 'HOUSE_KEEPING', label: 'House Keeping', description: 'Check-out, room service, and Day 3 bed sheet change lists', envKey: 'HOUSE_KEEPING_PASSWORD' },
+];
+
+const VALID_ROLE_SET = new Set<string>(STAFF_ROLES.map(r => r.id));
+const STAFF_AUTH_KEY = 'pms_staff_auth';
+const SESSION_SECRET = process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+
+interface StoredCredential {
+  hash: string;
+  salt: string;
+  updated_at: string;
+}
+
+type StoredCredentialsMap = Partial<Record<StaffRole, StoredCredential>>;
+
+const failedLoginAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function checkLoginRateLimit(key: string): boolean {
+  const now = Date.now();
+  const entry = failedLoginAttempts.get(key);
+  if (!entry || now > entry.resetAt) return true;
+  return entry.count < 10;
+}
+
+function recordFailedLogin(key: string) {
+  const now = Date.now();
+  const entry = failedLoginAttempts.get(key);
+  if (!entry || now > entry.resetAt) {
+    failedLoginAttempts.set(key, { count: 1, resetAt: now + 5 * 60 * 1000 });
+  } else {
+    entry.count += 1;
+  }
+}
+
+function clearFailedLogin(key: string) {
+  failedLoginAttempts.delete(key);
+}
+
+function hashPassword(password: string, salt?: string): { hash: string; salt: string } {
+  const useSalt = salt || crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(password, useSalt, 64).toString('hex');
+  return { hash, salt: useSalt };
+}
+
+function verifyPasswordHash(password: string, stored: StoredCredential): boolean {
+  if (!stored?.hash || !stored?.salt) return false;
+  try {
+    const derived = crypto.scryptSync(password, stored.salt, 64);
+    const expected = Buffer.from(stored.hash, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+
+function verifyEnvPassword(password: string, envValue: string): boolean {
+  const a = crypto.createHash('sha256').update(password).digest();
+  const b = crypto.createHash('sha256').update(envValue).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+function signSessionToken(role: StaffRole): string {
+  const payload = Buffer.from(JSON.stringify({ role, exp: Date.now() + SESSION_TTL_MS })).toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifySessionToken(token?: string): { role: StaffRole; label: string } | null {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
+  const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    if (!parsed?.role || !VALID_ROLE_SET.has(parsed.role) || typeof parsed.exp !== 'number' || Date.now() > parsed.exp) {
+      return null;
+    }
+    const meta = STAFF_ROLES.find(r => r.id === parsed.role)!;
+    return { role: meta.id, label: meta.label };
+  } catch {
+    return null;
+  }
+}
+
+function extractBearerToken(req: express.Request): string | undefined {
+  const header = req.headers.authorization || '';
+  if (header.startsWith('Bearer ')) return header.slice(7).trim();
+  return undefined;
+}
+
+async function getStoredCredentials(): Promise<StoredCredentialsMap> {
+  const supabase = getSupabase();
+  const { data, error } = await supabase.from('settings').select('value').eq('key', STAFF_AUTH_KEY).maybeSingle();
+  if (error || !data?.value) return {};
+  try {
+    const parsed = JSON.parse(data.value);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+async function saveStoredCredentials(creds: StoredCredentialsMap): Promise<void> {
+  const supabase = getSupabase();
+  const { error } = await supabase.from('settings').upsert(
+    [{ key: STAFF_AUTH_KEY, value: JSON.stringify(creds) }],
+    { onConflict: 'key' }
+  );
+  if (error) throw error;
+}
+
+function getEnvPasswordForRole(role: StaffRole): string {
+  const meta = STAFF_ROLES.find(r => r.id === role);
+  if (!meta) return '';
+  return (process.env[meta.envKey] || '').trim();
+}
+
+function isAuthInitialized(creds: StoredCredentialsMap): boolean {
+  return Boolean(getEnvPasswordForRole('GENERAL_MANAGER') || creds.GENERAL_MANAGER?.hash);
+}
+
+apiRouter.get("/auth/status", async (req, res) => {
+  try {
+    const creds = await getStoredCredentials();
+    const initialized = isAuthInitialized(creds);
+    const roles = STAFF_ROLES.map(r => ({
+      id: r.id,
+      label: r.label,
+      description: r.description,
+      hasPassword: Boolean(getEnvPasswordForRole(r.id) || creds[r.id]?.hash),
+      managedByEnv: Boolean(getEnvPasswordForRole(r.id)),
+    }));
+    res.json({ initialized, roles });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || "Failed to load auth status" });
+  }
+});
+
+apiRouter.post("/auth/setup", async (req, res) => {
+  try {
+    const creds = await getStoredCredentials();
+    if (isAuthInitialized(creds)) {
+      return res.status(403).json({ error: "Staff access is already initialized. Please sign in." });
+    }
+    const passwords = req.body?.passwords || {};
+    const gmPwd = typeof passwords.GENERAL_MANAGER === 'string' ? passwords.GENERAL_MANAGER.trim() : '';
+    if (gmPwd.length < 4) {
+      return res.status(400).json({ error: "General Manager password must be at least 4 characters." });
+    }
+
+    const now = new Date().toISOString();
+    const nextCreds: StoredCredentialsMap = { ...creds };
+    for (const meta of STAFF_ROLES) {
+      const val = typeof passwords[meta.id] === 'string' ? passwords[meta.id].trim() : '';
+      if (val.length > 0) {
+        if (val.length < 4) {
+          return res.status(400).json({ error: `${meta.label} password must be at least 4 characters.` });
+        }
+        const { hash, salt } = hashPassword(val);
+        nextCreds[meta.id] = { hash, salt, updated_at: now };
+      }
+    }
+
+    await saveStoredCredentials(nextCreds);
+    const token = signSessionToken('GENERAL_MANAGER');
+    res.json({
+      success: true,
+      token,
+      user: { role: 'GENERAL_MANAGER', label: 'General Manager' },
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || "Failed to complete staff setup" });
+  }
+});
+
+apiRouter.post("/auth/login", async (req, res) => {
+  const role = String(req.body?.role || '').trim();
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  if (!VALID_ROLE_SET.has(role) || !password) {
+    return res.status(400).json({ error: "Please select a role and enter the password." });
+  }
+
+  const typedRole = role as StaffRole;
+  const limitKey = `${req.ip || 'unknown'}:${typedRole}`;
+  if (!checkLoginRateLimit(limitKey)) {
+    return res.status(429).json({ error: "Too many failed attempts. Please wait 5 minutes and try again." });
+  }
+
+  try {
+    const envPwd = getEnvPasswordForRole(typedRole);
+    let ok = false;
+    if (envPwd) {
+      ok = verifyEnvPassword(password, envPwd);
+    } else {
+      const creds = await getStoredCredentials();
+      const stored = creds[typedRole];
+      if (!stored) {
+        return res.status(403).json({ error: "Password not configured for this role yet. Ask the General Manager to set it in Settings." });
+      }
+      ok = verifyPasswordHash(password, stored);
+    }
+
+    if (!ok) {
+      recordFailedLogin(limitKey);
+      return res.status(401).json({ error: "Incorrect password for this role." });
+    }
+
+    clearFailedLogin(limitKey);
+    const meta = STAFF_ROLES.find(r => r.id === typedRole)!;
+    const token = signSessionToken(typedRole);
+    res.json({ success: true, token, user: { role: meta.id, label: meta.label } });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || "Sign-in failed" });
+  }
+});
+
+apiRouter.get("/auth/me", (req, res) => {
+  const user = verifySessionToken(extractBearerToken(req));
+  if (!user) return res.status(401).json({ error: "Session expired or invalid" });
+  res.json({ user });
+});
+
+apiRouter.post("/auth/logout", (_req, res) => {
+  res.json({ success: true });
+});
+
+apiRouter.put("/auth/passwords", async (req, res) => {
+  const user = verifySessionToken(extractBearerToken(req));
+  if (!user) return res.status(401).json({ error: "Authentication required" });
+  if (user.role !== 'GENERAL_MANAGER' && user.role !== 'MANAGER') {
+    return res.status(403).json({ error: "Only General Manager or Manager can update staff passwords." });
+  }
+
+  const targetRole = String(req.body?.role || '').trim();
+  const newPassword = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+  if (!VALID_ROLE_SET.has(targetRole)) {
+    return res.status(400).json({ error: "Invalid staff role." });
+  }
+  if (newPassword.length < 4) {
+    return res.status(400).json({ error: "Password must be at least 4 characters." });
+  }
+  const typedTarget = targetRole as StaffRole;
+  if (user.role === 'MANAGER' && (typedTarget === 'GENERAL_MANAGER' || typedTarget === 'MANAGER')) {
+    return res.status(403).json({ error: "Managers can only update Front Office and House Keeping passwords." });
+  }
+  if (getEnvPasswordForRole(typedTarget)) {
+    return res.status(409).json({ error: "This role password is managed by a server environment variable." });
+  }
+
+  try {
+    const creds = await getStoredCredentials();
+    const { hash, salt } = hashPassword(newPassword);
+    creds[typedTarget] = { hash, salt, updated_at: new Date().toISOString() };
+    await saveStoredCredentials(creds);
+    res.json({ success: true, role: typedTarget });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || "Failed to update password" });
+  }
+});
+
+const PROTECTED_API_PREFIXES = [
+  '/rooms',
+  '/settings',
+  '/gst-status',
+  '/gst-verify',
+  '/availability',
+  '/bookings',
+  '/guests',
+  '/bills',
+  '/ai/',
+  '/whatsapp/',
+  '/telegram/',
+];
+
+// Enforce authentication & role permissions on protected PMS routes
+apiRouter.use((req, res, next) => {
+  const p = req.path;
+  // Only guard known protected API paths (so static assets / SPA routes pass through cleanly)
+  const isProtected = PROTECTED_API_PREFIXES.some(
+    prefix => p === prefix || p.startsWith(prefix.endsWith('/') ? prefix : `${prefix}/`)
+  );
+  if (!isProtected) {
+    return next();
+  }
+
+  const user = verifySessionToken(extractBearerToken(req));
+  if (!user) {
+    return res.status(401).json({ error: "Please sign in with your staff role password." });
+  }
+  (req as any).staffUser = user;
+
+  // Role-based access rules
+  const method = req.method.toUpperCase();
+  const isAdmin = user.role === 'GENERAL_MANAGER' || user.role === 'MANAGER';
+
+  if (p === '/settings' && method === 'POST') {
+    const keys = Object.keys(req.body || {});
+    const onlyFolio = keys.length > 0 && keys.every(k => k === 'pms_folio_ledger');
+    const onlyHkStatus = keys.length > 0 && keys.every(k => k === 'pms_hk_status');
+    if (onlyFolio && (isAdmin || user.role === 'FRONT_OFFICE')) return next();
+    if (onlyHkStatus && (isAdmin || user.role === 'HOUSE_KEEPING')) return next();
+    if (!isAdmin) return res.status(403).json({ error: "Only Manager or General Manager can change hotel settings." });
+  }
+  if ((p === '/bills' || p.startsWith('/bills/')) && method === 'DELETE' && !isAdmin) {
+    return res.status(403).json({ error: "Only Manager or General Manager can delete invoices." });
+  }
+  if (p === '/bookings/retrieve' && !isAdmin) {
+    return res.status(403).json({ error: "Only Manager or General Manager can retrieve deleted bookings." });
+  }
+  if (p === '/rooms' && method === 'POST' && !isAdmin) {
+    return res.status(403).json({ error: "Only Manager or General Manager can add rooms." });
+  }
+  if (p.startsWith('/rooms/') && method === 'DELETE' && !isAdmin) {
+    return res.status(403).json({ error: "Only Manager or General Manager can delete rooms." });
+  }
+  if (p.startsWith('/rooms/') && method === 'PATCH' && user.role === 'FRONT_OFFICE') {
+    return res.status(403).json({ error: "Front Office cannot modify room inventory." });
+  }
+  if ((p.startsWith('/whatsapp/') || p.startsWith('/telegram/')) && !isAdmin) {
+    return res.status(403).json({ error: "Only Manager or General Manager can send automated alerts." });
+  }
+  if (user.role === 'HOUSE_KEEPING') {
+    const isHkStatusPost =
+      p === '/settings' &&
+      method === 'POST' &&
+      Object.keys(req.body || {}).length > 0 &&
+      Object.keys(req.body || {}).every(k => k === 'pms_hk_status');
+    const allowedHk =
+      isHkStatusPost ||
+      (p === '/rooms' && method === 'GET') ||
+      (p === '/bookings' && method === 'GET') ||
+      (p === '/settings' && method === 'GET');
+    if (!allowedHk) {
+      return res.status(403).json({ error: "House Keeping access is limited to the daily room list." });
+    }
+  }
+
+  return next();
+});
+
 // Health check with connectivity test
 apiRouter.get("/health", async (req, res) => {
   console.log("Health check requested");
@@ -200,7 +554,11 @@ apiRouter.get("/settings", async (req, res) => {
     if (error) throw error;
     
     console.log(`Found ${data?.length || 0} settings`);
+    const staffUser = (req as any).staffUser;
+    const hkAllowedKeys = new Set(['hotel_name', 'logo_url', 'theme', 'pms_hk_status']);
     const settingsObj = (data || []).reduce((acc: any, curr: any) => {
+      if (curr.key === STAFF_AUTH_KEY) return acc; // Never expose credential hashes
+      if (staffUser?.role === 'HOUSE_KEEPING' && !hkAllowedKeys.has(curr.key)) return acc;
       acc[curr.key] = curr.value;
       return acc;
     }, {});
@@ -215,10 +573,16 @@ apiRouter.post("/settings", async (req, res) => {
   const settings = req.body;
   try {
     const supabase = getSupabase();
-    const updates = Object.entries(settings).map(([key, value]) => ({
-      key,
-      value: String(value)
-    }));
+    const updates = Object.entries(settings)
+      .filter(([key]) => key !== STAFF_AUTH_KEY) // Prevent overwriting auth hashes via settings
+      .map(([key, value]) => ({
+        key,
+        value: String(value)
+      }));
+
+    if (updates.length === 0) {
+      return res.json({ success: true });
+    }
 
     const { error } = await supabase.from("settings").upsert(updates, { onConflict: 'key' });
     
@@ -527,13 +891,41 @@ apiRouter.get("/bookings", async (req, res) => {
 
     if (error) throw error;
 
-    // Transform data to match original format
-    const transformed = (data || []).map((b: any) => ({
-      ...b,
-      room_number: b.room_number || (b.rooms ? b.rooms.room_number : 'N/A'),
-      room_type: b.rooms ? b.rooms.type : 'N/A',
-      room_price: b.room_price || (b.rooms ? b.rooms.price : 0)
-    }));
+    const staffUser = (req as any).staffUser;
+    // Transform data to match original format (strip PII/pricing for House Keeping)
+    const transformed = (data || []).map((b: any) => {
+      const roomNumber = b.room_number || (b.rooms ? b.rooms.room_number : 'N/A');
+      const roomType = b.rooms ? b.rooms.type : 'N/A';
+      if (staffUser?.role === 'HOUSE_KEEPING') {
+        return {
+          id: b.id,
+          booking_id: b.booking_id,
+          room_id: b.room_id,
+          room_number: roomNumber,
+          room_type: roomType,
+          check_in: b.check_in,
+          check_out: b.check_out,
+          check_out_time: b.check_out_time,
+          departure_time: b.departure_time,
+          status: b.status,
+          adults: b.adults,
+          children: b.children,
+          guest_name: '',
+          guest_email: '',
+          guest_phone: '',
+          plan: '',
+          check_in_time: b.check_in_time || '',
+          room_price: 0,
+          advance_payment: 0,
+        };
+      }
+      return {
+        ...b,
+        room_number: roomNumber,
+        room_type: roomType,
+        room_price: b.room_price || (b.rooms ? b.rooms.price : 0),
+      };
+    });
 
     res.json(transformed);
   } catch (error: any) {
@@ -611,7 +1003,7 @@ apiRouter.get("/guests/:name/bookings", async (req, res) => {
 });
 
 apiRouter.post("/bookings", async (req, res) => {
-  const { room_ids, check_in, check_out, departure_time, guest_name, guest_email, guest_phone, plan, adults, children, custom_prices, dsda_charge, advance_payment, guest_gst, guest_address } = req.body;
+  const { room_ids, check_in, check_out, departure_time, guest_name, guest_email, guest_phone, plan, adults, children, custom_prices, advance_payment, guest_gst, guest_address } = req.body;
   
   if (!room_ids || !Array.isArray(room_ids)) {
     return res.status(400).json({ error: "room_ids must be an array" });
@@ -647,7 +1039,7 @@ apiRouter.post("/bookings", async (req, res) => {
         children: children || 0,
         room_number: roomNum,
         room_price: price,
-        dsda_charge: dsda_charge || 0,
+        dsda_charge: 0,
         advance_payment: advance_payment || 0,
         guest_gst: guest_gst || '',
         guest_address: guest_address || ''
@@ -1079,7 +1471,7 @@ apiRouter.post("/ai/booking-chatbot", async (req, res) => {
           check_in: quickFormData.check_in,
           check_out: quickFormData.check_out,
           bill_type: quickFormData.bill_type || (quickFormData.guest_gst ? "GST" : "Normal"),
-          dsda_charge: Number(quickFormData.dsda_charge) || 0,
+          dsda_charge: 0,
           advance_payment: Number(quickFormData.advance_payment) || 0,
           rooms: Array.isArray(quickFormData.rooms) && quickFormData.rooms.length > 0 
             ? quickFormData.rooms 
@@ -1133,7 +1525,6 @@ Default bill_type to 'GST' if GSTIN is present or mentioned, otherwise 'GST' if 
                       check_in: { type: Type.STRING },
                       check_out: { type: Type.STRING },
                       bill_type: { type: Type.STRING },
-                      dsda_charge: { type: Type.NUMBER },
                       advance_payment: { type: Type.NUMBER },
                       rooms: {
                         type: Type.ARRAY,
@@ -1254,7 +1645,7 @@ Default bill_type to 'GST' if GSTIN is present or mentioned, otherwise 'GST' if 
         children: 0,
         room_number: r.room_number,
         room_price: r.room_price,
-        dsda_charge: Number(details.dsda_charge) || 0,
+        dsda_charge: 0,
         advance_payment: Number(details.advance_payment) || 0,
         guest_gst: details.guest_gst || "",
         guest_address: details.guest_address || "",
@@ -1269,8 +1660,7 @@ Default bill_type to 'GST' if GSTIN is present or mentioned, otherwise 'GST' if 
       const basePriceTotal = finalRoomsData.reduce((acc, curr) => acc + (curr.room_price * nights), 0);
       const billType = details.bill_type === "Normal" ? "Normal" : "GST";
       const gstAmount = billType === "GST" ? Math.round(basePriceTotal * 0.05 * 100) / 100 : 0;
-      const dsdaCharge = Number(details.dsda_charge) || 0;
-      const totalAmount = basePriceTotal + gstAmount + dsdaCharge;
+      const totalAmount = basePriceTotal + gstAmount;
 
       const newBill = {
         invoice_id: invoiceId,
@@ -1285,7 +1675,7 @@ Default bill_type to 'GST' if GSTIN is present or mentioned, otherwise 'GST' if 
         rooms_data: JSON.stringify(finalRoomsData),
         base_price: basePriceTotal,
         gst_amount: gstAmount,
-        dsda_charge: dsdaCharge,
+        dsda_charge: 0,
         total_amount: totalAmount,
         bill_type: billType,
         created_at: new Date().toISOString()

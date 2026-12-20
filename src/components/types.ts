@@ -41,7 +41,7 @@ export interface PmsBooking {
   room_number: string;
   room_type: string;
   room_price: number;
-  dsda_charge: number;
+  dsda_charge?: number;
   advance_payment: number;
   guest_gst?: string;
   guest_address?: string;
@@ -64,7 +64,7 @@ export interface PmsBill {
   rooms_data: string;
   base_price: number;
   gst_amount: number;
-  dsda_charge: number;
+  dsda_charge?: number;
   total_amount: number;
   bill_type: 'GST' | 'Normal';
   created_at: string;
@@ -111,3 +111,61 @@ export interface StayFolio {
 }
 
 export type FolioLedgerMap = Record<string, StayFolio>;
+
+export type StaffRole =
+  | 'GENERAL_MANAGER'
+  | 'MANAGER'
+  | 'FRONT_OFFICE'
+  | 'HOUSE_KEEPING';
+
+export interface StaffUser {
+  role: StaffRole;
+  label: string;
+}
+
+export interface StaffRoleInfo {
+  id: StaffRole;
+  label: string;
+  description: string;
+  hasPassword: boolean;
+  managedByEnv?: boolean;
+}
+
+export const ROLE_ALLOWED_VIEWS: Record<StaffRole, ActiveView[]> = {
+  GENERAL_MANAGER: [
+    'dashboard',
+    'tape_chart',
+    'availability',
+    'bookings',
+    'ai_chatbot',
+    'profiles',
+    'inventory',
+    'billing',
+    'all_bills',
+    'settings',
+  ],
+  MANAGER: [
+    'dashboard',
+    'tape_chart',
+    'availability',
+    'bookings',
+    'ai_chatbot',
+    'profiles',
+    'inventory',
+    'billing',
+    'all_bills',
+    'settings',
+  ],
+  FRONT_OFFICE: [
+    'dashboard',
+    'tape_chart',
+    'availability',
+    'bookings',
+    'ai_chatbot',
+    'profiles',
+    'billing',
+    'all_bills',
+  ],
+  HOUSE_KEEPING: ['dashboard'],
+};
+
