@@ -46,7 +46,10 @@ import {
   Cloud,
   FolderOpen,
   Archive,
-  FolderArchive
+  FolderArchive,
+  Menu,
+  Pencil,
+  Wallet
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import jsPDF from 'jspdf';
@@ -55,6 +58,15 @@ import html2canvas from 'html2canvas';
 import * as XLSX from 'xlsx';
 import QRCode from 'qrcode';
 import JSZip from 'jszip';
+import { Sidebar } from './components/Sidebar';
+import { OverviewDashboard } from './components/OverviewDashboard';
+import { RoomImage } from './components/RoomImage';
+import { TapeChart } from './components/TapeChart';
+import { StayFolioDrawer } from './components/StayFolioDrawer';
+import { InvoiceEditorModal } from './components/InvoiceEditorModal';
+import { MobileBottomNav } from './components/MobileBottomNav';
+import { ActiveView, FolioLedgerMap, StayFolio } from './components/types';
+import { computeGroupFolioSummary, formatINR } from './utils/gst';
 
 const getBase64ImageFromURL = (url: string): Promise<string> => {
   return new Promise((resolve, reject) => {
@@ -204,7 +216,12 @@ export default function App() {
     bookingId: string;
     bookedPrices: Record<number, number>;
   } | null>(null);
-  const [activeView, setActiveView] = useState<'availability' | 'bookings' | 'profiles' | 'settings' | 'inventory' | 'billing' | 'all_bills' | 'ai_chatbot'>('availability');
+  const [activeView, setActiveView] = useState<ActiveView>('dashboard');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [folioLedger, setFolioLedger] = useState<FolioLedgerMap>({});
+  const [savingFolio, setSavingFolio] = useState(false);
+  const [folioBookingKey, setFolioBookingKey] = useState<string | null>(null);
+  const [editingBill, setEditingBill] = useState<Bill | null>(null);
 
   // AI Assistant Chatbot State
   const [aiMessages, setAiMessages] = useState<{
@@ -220,7 +237,7 @@ export default function App() {
     {
       id: 'welcome',
       sender: 'ai',
-      text: "👋 Welcome! I am Hotel Golden Peacock's AI Booking & Auto-Billing Assistant.\n\nSimply share stay details (e.g. Guest Name, Check-in date, Check-out date, Room number/type, and Rate), and I will automatically generate the bill and save it into View Bookings!",
+      text: "Welcome to the Quick Booking Desk.\n\nShare stay details in plain text (guest name, check-in date, check-out date, room number or type, and nightly rate) to create a reservation and generate the invoice automatically.",
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     }
   ]);
@@ -774,7 +791,7 @@ export default function App() {
         const text = await res.text();
         try {
           const data = JSON.parse(text);
-          setIsNetlify(!!data.isNetlify);
+          setIsNetlify(!!(data.isNetlify || data.isVercel || data.isServerless));
           setIsConnected(data.status === 'ok');
         } catch (e) {
           console.warn("Health check response was not valid JSON:", text);
@@ -1089,6 +1106,53 @@ export default function App() {
     }
   };
 
+  const saveFolioToDb = async (bookingKey: string, nextFolio: StayFolio) => {
+    const updatedLedger: FolioLedgerMap = {
+      ...folioLedger,
+      [bookingKey]: nextFolio,
+    };
+    setFolioLedger(updatedLedger);
+    setSavingFolio(true);
+    try {
+      const res = await fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pms_folio_ledger: JSON.stringify(updatedLedger) }),
+      });
+      if (!res.ok) throw new Error('Failed to save folio ledger');
+    } catch (error) {
+      console.error('Error saving folio ledger:', error);
+      alert('Could not save folio entry to database. Please try again.');
+    } finally {
+      setSavingFolio(false);
+    }
+  };
+
+  const saveUpdatedInvoice = async (updatedBill: Bill, downloadAfter: boolean) => {
+    try {
+      const res = await fetch(`/api/bills/${updatedBill.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updatedBill),
+      });
+      if (!res.ok) {
+        const errPayload = await res.json().catch(() => ({}));
+        throw new Error(errPayload.error || 'Failed to update invoice.');
+      }
+      const result = await res.json();
+      const savedBill: Bill = result.data || updatedBill;
+      setAllBills(prev => prev.map(b => (b.id === savedBill.id ? savedBill : b)));
+      setEditingBill(null);
+      if (downloadAfter) {
+        await downloadBillFromHistory(savedBill);
+      }
+      fetchBills();
+    } catch (error: any) {
+      console.error('Error updating invoice:', error);
+      alert(`Could not update invoice: ${error.message || 'Unknown error'}`);
+    }
+  };
+
   const deleteBill = async (id: number) => {
     if (!confirm("Are you sure you want to delete this bill?")) return;
     try {
@@ -1116,38 +1180,63 @@ export default function App() {
     fetchGuests();
     fetchSettings();
 
-    // WebSocket connection
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const socket = new WebSocket(`${protocol}//${window.location.host}`);
-    
-    socket.onopen = () => setIsLive(true);
-    socket.onclose = () => setIsLive(false);
-    
-    socket.onmessage = (event) => {
-      const data = JSON.parse(event.data);
-      if (data.type === 'BOOKING_UPDATED') {
-        fetchBookings();
-        fetchGuests();
-        performCheckAvailability();
-      } else if (data.type === 'BILLS_UPDATED') {
-        fetchBills();
-      } else if (data.type === 'ROOMS_UPDATED') {
-        fetchRooms();
-        performCheckAvailability();
-      } else if (data.type === 'SETTINGS_UPDATED') {
-        fetchSettings();
-      }
-    };
+    // Skip WebSocket connection on serverless platforms (Vercel / Netlify) or non-local HTTPS proxies
+    const isLikelyServerless =
+      window.location.hostname.endsWith('.vercel.app') ||
+      window.location.hostname.endsWith('.netlify.app');
 
-    setWs(socket);
-    return () => socket.close();
+    if (isLikelyServerless) {
+      setIsNetlify(true);
+      setIsLive(false);
+      return;
+    }
+
+    // WebSocket connection
+    let socket: WebSocket | null = null;
+    try {
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      socket = new WebSocket(`${protocol}//${window.location.host}`);
+
+      socket.onopen = () => setIsLive(true);
+      socket.onclose = () => setIsLive(false);
+      socket.onerror = () => setIsLive(false);
+
+      socket.onmessage = (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          if (data.type === 'BOOKING_UPDATED') {
+            fetchBookings();
+            fetchGuests();
+            performCheckAvailability();
+          } else if (data.type === 'BILLS_UPDATED') {
+            fetchBills();
+          } else if (data.type === 'ROOMS_UPDATED') {
+            fetchRooms();
+            performCheckAvailability();
+          } else if (data.type === 'SETTINGS_UPDATED') {
+            fetchSettings();
+          }
+        } catch {
+          // Ignore malformed socket frames
+        }
+      };
+
+      setWs(socket);
+    } catch {
+      setIsLive(false);
+    }
+
+    return () => {
+      if (socket) socket.close();
+    };
   }, []);
 
-  // Polling for Netlify (since WebSockets aren't supported)
+  // Cloud sync polling for serverless deployments (Vercel / Netlify) where WebSockets are unavailable
   useEffect(() => {
     if (isNetlify && !isLive) {
       const interval = setInterval(() => {
         fetchBookings();
+        fetchBills();
         fetchGuests();
         fetchRooms();
         fetchSettings();
@@ -1209,6 +1298,18 @@ export default function App() {
       if (data.tg_token) setTgToken(data.tg_token);
       if (data.tg_chat_id) setTgChatId(data.tg_chat_id);
       if (data.tg_forward_to_wa) setTgForwardToWa(data.tg_forward_to_wa === 'true');
+
+      // Load Stay Folio & Payment Ledger from DB settings if present
+      if (data.pms_folio_ledger) {
+        try {
+          const parsedLedger = JSON.parse(data.pms_folio_ledger);
+          if (parsedLedger && typeof parsedLedger === 'object') {
+            setFolioLedger(parsedLedger);
+          }
+        } catch {
+          console.warn('Could not parse pms_folio_ledger JSON.');
+        }
+      }
     } catch (error: any) {
       console.error("Error fetching settings:", error.message || error);
     }
@@ -3046,140 +3147,180 @@ Thank you for choosing ${hotelSettings.hotel_name}!
     }
   };
 
+  const viewMeta: Record<ActiveView, { section: string; title: string }> = {
+    dashboard: { section: 'Front Desk', title: 'Overview' },
+    tape_chart: { section: 'Front Desk', title: 'Tape Chart' },
+    availability: { section: 'Front Desk', title: 'Availability & Booking' },
+    bookings: { section: 'Front Desk', title: 'Reservations' },
+    ai_chatbot: { section: 'Front Desk', title: 'Quick Desk' },
+    profiles: { section: 'Property', title: 'Guest Directory' },
+    inventory: { section: 'Property', title: 'Room Inventory' },
+    billing: { section: 'Finance', title: 'Billing Desk' },
+    all_bills: { section: 'Finance', title: 'Invoices & Reports' },
+    settings: { section: 'Admin', title: 'Settings' },
+  };
+  const currentMeta = viewMeta[activeView];
+  const pendingUnbilledCount = allBookings.filter(b => b.status === 'confirmed' && !b.is_billed).length;
+
   return (
-    <div className="min-h-screen bg-[#F8F9FA] text-[#1A1A1A] font-sans selection:bg-primary-light">
-      {/* Header */}
-      <header className="bg-white border-b border-black/5 sticky top-0 z-50">
-        <div className="max-w-7xl mx-auto px-6 h-20 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 bg-primary rounded-xl flex items-center justify-center text-white overflow-hidden">
-              {hotelSettings.logo_url ? (
-                <img src={hotelSettings.logo_url} alt="Logo" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
-              ) : (
-                <Hotel size={24} />
-              )}
-            </div>
-            <div>
-              <h1 className="text-xl font-semibold tracking-tight">{hotelSettings.hotel_name}</h1>
-              <div className="flex items-center gap-2">
-                <div className={`w-1.5 h-1.5 rounded-full ${isLive ? 'bg-primary animate-pulse' : (isConnected ? 'bg-blue-500' : 'bg-rose-500')}`} />
-                <span className="text-[9px] font-bold uppercase tracking-widest text-black/30">
-                  {isLive ? 'Live' : (isConnected ? (isNetlify ? 'Cloud Sync' : 'Connected') : 'Offline')}
-                </span>
-              </div>
-            </div>
-          </div>
-          <nav className="flex items-center gap-6 md:gap-8 text-[11px] md:text-sm font-bold uppercase tracking-widest text-black/40 overflow-x-auto no-scrollbar pb-1 md:pb-0">
-            <button 
-              onClick={() => setActiveView('ai_chatbot')}
-              className={`hover:text-primary transition-colors flex-shrink-0 flex items-center gap-1.5 px-3 py-1 rounded-full font-bold ${activeView === 'ai_chatbot' ? 'bg-primary text-white' : 'bg-primary/10 text-primary hover:bg-primary/20'}`}
+    <div className="min-h-screen bg-[#f4f5f7] text-[#111827] font-sans selection:bg-primary-light flex">
+      {/* Left PMS Navigation Sidebar */}
+      <Sidebar
+        activeView={activeView}
+        onNavigate={(view) => setActiveView(view)}
+        hotelName={hotelSettings.hotel_name || 'Golden Peacock'}
+        logoUrl={hotelSettings.logo_url}
+        isLive={isLive}
+        isConnected={isConnected}
+        isNetlify={isNetlify}
+        pendingBillsCount={pendingUnbilledCount}
+        mobileOpen={mobileNavOpen}
+        onCloseMobile={() => setMobileNavOpen(false)}
+      />
+
+      {/* Right Workspace Column */}
+      <div className="flex-1 min-w-0 flex flex-col min-h-screen">
+        {/* Slim Sticky Workspace Header */}
+        <header className="h-[68px] bg-white/95 backdrop-blur-sm border-b border-slate-200 sticky top-0 z-20 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              onClick={() => setMobileNavOpen(true)}
+              className="lg:hidden p-2 -ml-1 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors"
+              aria-label="Open navigation"
             >
-              <Sparkles size={14} className="animate-pulse" />
-              <span>AI Chatbot</span>
+              <Menu size={20} />
             </button>
-            <button 
+            <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm min-w-0">
+              <span className="text-slate-400 font-medium hidden sm:inline whitespace-nowrap">{currentMeta.section}</span>
+              <span className="text-slate-300 hidden sm:inline">/</span>
+              <span className="text-slate-900 font-semibold truncate whitespace-nowrap">{currentMeta.title}</span>
+            </nav>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              onClick={() => setShowManualBill(true)}
+              className="hidden sm:inline-flex h-9 px-3.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            >
+              <FileText size={14} strokeWidth={1.75} />
+              <span>Manual Bill</span>
+            </button>
+            <button
               onClick={() => setActiveView('availability')}
-              className={`hover:text-primary transition-colors flex-shrink-0 ${activeView === 'availability' ? 'text-primary' : ''}`}
+              className="h-9 px-3.5 rounded-lg bg-primary hover:bg-primary-hover text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 shadow-xs"
             >
-              Check Availability
-            </button>
-            <button 
-              onClick={() => setActiveView('bookings')}
-              className={`hover:text-primary transition-colors flex-shrink-0 ${activeView === 'bookings' ? 'text-primary' : ''}`}
-            >
-              View Bookings
-            </button>
-            <button 
-              onClick={() => setActiveView('profiles')}
-              className={`hover:text-primary transition-colors flex-shrink-0 ${activeView === 'profiles' ? 'text-primary' : ''}`}
-            >
-              Guest Profiles
-            </button>
-            <button 
-              onClick={() => setActiveView('billing')}
-              className={`hover:text-primary transition-colors flex-shrink-0 ${activeView === 'billing' ? 'text-primary' : ''}`}
-            >
-              Billing
-            </button>
-            <button 
-              onClick={() => setActiveView('all_bills')}
-              className={`hover:text-primary transition-colors flex-shrink-0 ${activeView === 'all_bills' ? 'text-primary' : ''}`}
-            >
-              All Bills
-            </button>
-            <button 
-              onClick={() => setActiveView('settings')}
-              className={`hover:text-primary transition-colors flex-shrink-0 ${activeView === 'settings' ? 'text-primary' : ''}`}
-            >
-              Settings
-            </button>
-            <button 
-              onClick={() => setActiveView('inventory')}
-              className={`hover:text-primary transition-colors flex-shrink-0 ${activeView === 'inventory' ? 'text-primary' : ''}`}
-            >
-              Inventory
-            </button>
-          </nav>
-        </div>
-      </header>
-
-      {dbError && (
-        <div className="bg-rose-50 border-b border-rose-100 px-6 py-3">
-          <div className="max-w-7xl mx-auto flex items-center justify-between gap-3 text-rose-700">
-            <div className="flex items-center gap-3">
-              <Info size={18} className="flex-shrink-0" />
-              <div className="text-sm font-medium">
-                {(() => {
-                  try {
-                    const parsed = JSON.parse(dbError);
-                    return (
-                      <span className="flex flex-col gap-0.5">
-                        <span>{parsed.error || dbError}</span>
-                        {parsed.diagnostic && (
-                          <span className="text-xs opacity-80 mt-1 whitespace-pre-wrap block border-t border-rose-200/50 pt-1">
-                            {parsed.diagnostic}
-                          </span>
-                        )}
-                      </span>
-                    );
-                  } catch {
-                    return dbError;
-                  }
-                })()}
-              </div>
-            </div>
-            <button 
-              onClick={() => setDbError(null)} 
-              className="p-1 text-rose-500 hover:text-rose-800 hover:bg-rose-100 rounded-lg transition-colors flex-shrink-0"
-              title="Dismiss error message"
-            >
-              <X size={16} />
+              <Plus size={15} strokeWidth={2} />
+              <span>New Booking</span>
             </button>
           </div>
-        </div>
-      )}
+        </header>
 
-      <main className="max-w-7xl mx-auto px-6 py-12">
-        {activeView === 'availability' ? (
-          <div className="grid lg:grid-cols-12 gap-12">
+        {dbError && (
+          <div className="bg-rose-50 border-b border-rose-200 px-4 sm:px-6 lg:px-8 py-3">
+            <div className="max-w-[1400px] mx-auto flex items-center justify-between gap-3 text-rose-700">
+              <div className="flex items-center gap-3">
+                <Info size={18} className="flex-shrink-0" />
+                <div className="text-sm font-medium">
+                  {(() => {
+                    try {
+                      const parsed = JSON.parse(dbError);
+                      return (
+                        <span className="flex flex-col gap-0.5">
+                          <span>{parsed.error || dbError}</span>
+                          {parsed.diagnostic && (
+                            <span className="text-xs opacity-80 mt-1 whitespace-pre-wrap block border-t border-rose-200/50 pt-1">
+                              {parsed.diagnostic}
+                            </span>
+                          )}
+                        </span>
+                      );
+                    } catch {
+                      return dbError;
+                    }
+                  })()}
+                </div>
+              </div>
+              <button 
+                onClick={() => setDbError(null)} 
+                className="p-1 text-rose-500 hover:text-rose-800 hover:bg-rose-100 rounded-lg transition-colors flex-shrink-0"
+                title="Dismiss error message"
+              >
+                <X size={16} />
+              </button>
+            </div>
+          </div>
+        )}
+
+        <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-20 lg:py-8 lg:pb-8">
+          {activeView === 'dashboard' ? (
+            <OverviewDashboard
+              hotelName={hotelSettings.hotel_name || 'Golden Peacock'}
+              hotelAddress={hotelSettings.hotel_address || ''}
+              rooms={rooms}
+              bookings={allBookings}
+              bills={allBills}
+              todayDate={getLocalDateString()}
+              formatDate={formatDateDDMMYYYY}
+              onNavigate={(view) => setActiveView(view)}
+              onQuickBookRoom={(roomNum, checkInDate) => {
+                setRoomNumber(roomNum);
+                setCheckIn(checkInDate);
+                const nextDay = new Date(`${checkInDate}T00:00:00`);
+                nextDay.setDate(nextDay.getDate() + 1);
+                setCheckOut(getLocalDateString(nextDay));
+                setActiveView('availability');
+              }}
+              onOpenManualBill={() => setShowManualBill(true)}
+              onDownloadBill={(bill) => downloadBillFromHistory(bill)}
+              onInspectGuestBooking={(guest) => {
+                const match = allBookings.find(b => b.status === 'confirmed' && b.guest_name === guest);
+                if (match) {
+                  setFolioBookingKey(match.booking_id || String(match.id));
+                } else {
+                  setSearchQuery(guest);
+                  setFilterType('all');
+                  setFilterStatus('all');
+                  setActiveView('bookings');
+                }
+              }}
+            />
+          ) : activeView === 'tape_chart' ? (
+            <TapeChart
+              rooms={rooms}
+              bookings={allBookings}
+              folioLedger={folioLedger}
+              todayDate={getLocalDateString()}
+              onSelectEmptyCell={(roomNum, checkInDate) => {
+                setRoomNumber(roomNum);
+                setCheckIn(checkInDate);
+                const nextDay = new Date(`${checkInDate}T00:00:00`);
+                nextDay.setDate(nextDay.getDate() + 1);
+                setCheckOut(getLocalDateString(nextDay));
+                setActiveView('availability');
+              }}
+              onOpenStayFolio={(booking) => {
+                setFolioBookingKey(booking.booking_id || String(booking.id));
+              }}
+            />
+          ) : activeView === 'availability' ? (
+            <div className="grid lg:grid-cols-12 gap-6 lg:gap-8">
             
             {/* Form Section */}
             <div className="lg:col-span-5">
               <motion.div 
                 initial={{ opacity: 0, y: 20 }}
                 animate={{ opacity: 1, y: 0 }}
-                className="bg-white rounded-3xl p-8 shadow-sm border border-black/5"
+                className="bg-white rounded-xl p-6 border border-slate-200"
               >
-                <div className="flex items-center justify-between mb-8">
-                  <h2 className="text-2xl font-semibold flex items-center gap-3">
-                    <Search className="text-primary" size={24} />
+                <div className="flex items-center justify-between mb-6">
+                  <h2 className="text-xl font-semibold text-slate-900 flex items-center gap-2.5">
+                    <Search className="text-primary" size={20} />
                     Check Availability
                   </h2>
                   {isLive && (
-                    <div className="flex items-center gap-2 px-3 py-1 bg-primary-light rounded-full border border-primary-light">
-                      <div className="w-2 h-2 bg-primary rounded-full animate-pulse" />
-                      <span className="text-[10px] font-bold text-primary-text uppercase tracking-widest">Live Inventory</span>
-                    </div>
+                    <span className="text-xs font-medium text-emerald-700">
+                      Live inventory
+                    </span>
                   )}
                 </div>
 
@@ -3270,7 +3411,7 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                 initial={{ opacity: 0, y: 20 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ delay: 0.1 }}
-                className="bg-white rounded-3xl p-8 shadow-sm border border-black/5 mt-8"
+                className="bg-white rounded-xl p-6 border border-slate-200 mt-8"
               >
                 <div className="flex items-center justify-between mb-6">
                   <h3 className="text-xl font-semibold flex items-center gap-3">
@@ -3351,7 +3492,7 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                     initial={{ opacity: 0, scale: 0.95 }}
                     animate={{ opacity: 1, scale: 1 }}
                     exit={{ opacity: 0, scale: 0.95 }}
-                    className={`rounded-3xl p-10 border ${result.available ? 'bg-primary-light border-primary-light' : 'bg-rose-50 border-rose-100'}`}
+                    className={`rounded-xl p-6 md:p-8 border ${result.available ? 'bg-primary-light/60 border-primary/20' : 'bg-rose-50 border-rose-200'}`}
                   >
                     <div className="flex items-start justify-between mb-8">
                       <div>
@@ -3756,7 +3897,7 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                     key="success"
                     initial={{ opacity: 0, scale: 0.95 }}
                     animate={{ opacity: 1, scale: 1 }}
-                    className="bg-primary rounded-3xl p-12 text-white text-center shadow-xl shadow-primary-light print:p-0 print:shadow-none print:text-black print:bg-white"
+                    className="bg-primary rounded-xl p-8 md:p-10 text-white text-center print:p-0 print:shadow-none print:text-black print:bg-white"
                   >
                     <div className="w-24 h-24 bg-white/20 rounded-full flex items-center justify-center mx-auto mb-8 print:hidden">
                       <CheckCircle2 size={48} />
@@ -3891,14 +4032,59 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                     </div>
                   </motion.div>
                 ) : (
-                  <div className="h-full flex flex-col items-center justify-center text-center p-12 bg-black/[0.02] rounded-3xl border border-dashed border-black/10">
-                    <div className="w-20 h-20 bg-white rounded-2xl shadow-sm flex items-center justify-center mb-6 text-black/20">
-                      <Search size={40} />
+                  <div className="bg-white rounded-xl border border-slate-200 overflow-hidden h-full flex flex-col">
+                    <div className="px-6 py-5 border-b border-slate-200 flex items-center justify-between gap-4">
+                      <div>
+                        <h3 className="text-base font-semibold text-slate-900">Property Room Directory</h3>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          Select a room and stay dates on the left to verify real-time availability
+                        </p>
+                      </div>
+                      <span className="text-xs font-mono text-slate-500 tabular-nums shrink-0">
+                        {rooms.length} {rooms.length === 1 ? 'room' : 'rooms'}
+                      </span>
                     </div>
-                    <h3 className="text-xl font-semibold text-black/40">Ready to Search</h3>
-                    <p className="text-black/30 mt-2 max-w-xs">
-                      Enter your stay details on the left to check real-time room availability.
-                    </p>
+                    <div className="p-5 grid sm:grid-cols-2 gap-3 overflow-y-auto max-h-[600px] pms-scroll">
+                      {rooms
+                        .slice()
+                        .sort((a, b) => String(a.room_number).localeCompare(String(b.room_number), undefined, { numeric: true }))
+                        .map((room) => (
+                          <button
+                            key={room.id}
+                            type="button"
+                            onClick={() => setRoomNumber(String(room.room_number))}
+                            className={`text-left p-3 rounded-lg border transition-all flex items-center gap-3.5 ${
+                              roomNumber === String(room.room_number)
+                                ? 'border-primary bg-primary-light/60'
+                                : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/70'
+                            }`}
+                          >
+                            <RoomImage
+                              roomType={room.type}
+                              customUrl={room.image_url}
+                              alt={`Room ${room.room_number}`}
+                              className="w-16 h-12 rounded-md shrink-0"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-mono text-sm font-semibold text-slate-900 tabular-nums">
+                                  Room {room.room_number}
+                                </span>
+                                <span className="font-mono text-xs font-semibold text-primary tabular-nums">
+                                  ₹{Number(room.price || 0).toLocaleString('en-IN')}
+                                </span>
+                              </div>
+                              <p className="text-xs text-slate-500 truncate mt-0.5">{room.type}</p>
+                              <p className="text-[11px] text-slate-400 truncate">{room.plan || 'Only Room'}</p>
+                            </div>
+                          </button>
+                        ))}
+                      {rooms.length === 0 && (
+                        <div className="sm:col-span-2 py-12 text-center text-slate-500 text-sm">
+                          No rooms configured yet. Add rooms in Room Inventory.
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
               </AnimatePresence>
@@ -4008,7 +4194,7 @@ Thank you for choosing ${hotelSettings.hotel_name}!
               </div>
             </div>
 
-            <div className="bg-white rounded-3xl border border-black/5 shadow-sm overflow-hidden">
+            <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
               <div className="hidden md:block overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
@@ -4133,27 +4319,46 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                                     >
                                       <Printer size={10} /> Print Confirmation
                                     </button>
-                                    <button 
-                                      onClick={() => {
-                                        downloadReceiptForBooking(booking, true, undefined, false, true, billDate);
-                                        alert("Bill generated and saved to All Bills history.");
-                                      }}
-                                      className="text-[10px] text-emerald-600 font-bold hover:underline text-left px-3 flex items-center gap-1"
-                                    >
-                                      <FileText size={10} /> Generate Bill
-                                    </button>
-                                  </div>
-                                )}
-                              </div>
-                            </td>
-                            <td className="px-8 py-6">
-                              <div className="flex flex-col gap-1">
-                                <p className="font-bold text-sm">Total: Rs. {booking.room_price * nights + (booking.dsda_charge || 0)}</p>
-                                <p className="text-[10px] text-emerald-600 font-bold">Paid: Rs. {booking.advance_payment || 0}</p>
-                                <p className="text-[10px] text-rose-600 font-bold">Due: Rs. {(booking.room_price * nights + (booking.dsda_charge || 0)) - (booking.advance_payment || 0)}</p>
-                                <p className="text-[10px] text-black/40">{nights} days</p>
-                              </div>
-                            </td>
+                                      <button 
+                                        onClick={() => setFolioBookingKey(booking.booking_id || String(booking.id))}
+                                        className="text-[11px] text-primary font-semibold hover:underline text-left px-3 flex items-center gap-1"
+                                      >
+                                        <Wallet size={11} /> Folio & Payments
+                                      </button>
+                                      <button 
+                                        onClick={() => {
+                                          downloadReceiptForBooking(booking, true, undefined, false, true, billDate);
+                                          alert("Bill generated and saved to All Bills history.");
+                                        }}
+                                        className="text-[10px] text-emerald-600 font-bold hover:underline text-left px-3 flex items-center gap-1"
+                                      >
+                                        <FileText size={10} /> Generate Bill
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="px-8 py-6">
+                                {(() => {
+                                  const fKey = booking.booking_id || String(booking.id);
+                                  const folio = folioLedger[fKey];
+                                  const extrasTotal = (folio?.charges || []).reduce((s, c) => s + c.qty * c.unit_price, 0);
+                                  const ledgerPaid = (folio?.payments || []).reduce((s, p) => s + p.amount, 0);
+                                  const gross = booking.room_price * nights + (booking.dsda_charge || 0) + extrasTotal;
+                                  const paid = (booking.advance_payment || 0) + ledgerPaid;
+                                  const due = Math.max(0, gross - paid);
+                                  return (
+                                    <div className="flex flex-col gap-1 font-mono tabular-nums">
+                                      <p className="font-semibold text-sm text-slate-900">Total: {formatINR(gross, 0)}</p>
+                                      <p className="text-[11px] text-emerald-700 font-medium">Paid: {formatINR(paid, 0)}</p>
+                                      <p className="text-[11px] text-rose-600 font-medium">Due: {formatINR(due, 0)}</p>
+                                      <p className="text-[10px] text-slate-500 font-sans">
+                                        {nights} {nights === 1 ? 'night' : 'nights'}{extrasTotal > 0 ? ` · +Extras` : ''}
+                                      </p>
+                                    </div>
+                                  );
+                                })()}
+                              </td>
                           </motion.tr>
                         );
                       })}
@@ -4262,6 +4467,12 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                               Confirmation
                             </button>
                             <button 
+                              onClick={() => setFolioBookingKey(booking.booking_id || String(booking.id))}
+                              className="px-3 py-2 bg-primary text-white rounded-lg text-[10px] font-bold uppercase tracking-wider hover:bg-primary-hover transition-all"
+                            >
+                              Folio & Pay
+                            </button>
+                            <button 
                               onClick={() => {
                                 downloadReceiptForBooking(booking, true, undefined, false, true, billDate);
                                 alert("Bill generated and saved to All Bills history.");
@@ -4311,7 +4522,7 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                     className="w-full h-12 pl-12 pr-6 rounded-xl bg-white border border-black/5 focus:border-primary focus:ring-0 transition-all outline-none shadow-sm"
                   />
                 </div>
-                <div className="bg-white rounded-3xl border border-black/5 shadow-sm overflow-hidden divide-y divide-black/5">
+                <div className="bg-white rounded-xl border border-slate-200 overflow-hidden divide-y divide-black/5">
                   {guests
                     .filter(g => g.guest_name.toLowerCase().includes(searchQuery.toLowerCase()))
                     .map(guest => (
@@ -4358,9 +4569,9 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                       exit={{ opacity: 0, x: -20 }}
                       className="space-y-6"
                     >
-                      <div className="bg-white rounded-3xl p-8 border border-black/5 shadow-sm flex items-center justify-between">
-                        <div className="flex items-center gap-6">
-                          <div className="w-20 h-20 rounded-3xl bg-primary flex items-center justify-center text-white text-3xl font-bold">
+                      <div className="bg-white rounded-xl p-6 border border-slate-200 flex items-center justify-between">
+                        <div className="flex items-center gap-5">
+                          <div className="w-16 h-16 rounded-xl bg-primary flex items-center justify-center text-white text-2xl font-semibold">
                             {selectedGuest.charAt(0)}
                           </div>
                           <div>
@@ -4380,7 +4591,7 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                         </button>
                       </div>
 
-                      <div className="bg-white rounded-3xl border border-black/5 shadow-sm overflow-hidden">
+                      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
                         <div className="px-8 py-6 border-b border-black/5 bg-black/[0.01]">
                           <h4 className="font-bold">Booking History</h4>
                         </div>
@@ -4427,7 +4638,7 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                       </div>
                     </motion.div>
                   ) : (
-                    <div className="h-full flex flex-col items-center justify-center text-center p-12 bg-black/[0.02] rounded-3xl border border-dashed border-black/10 min-h-[400px]">
+                    <div className="h-full flex flex-col items-center justify-center text-center p-12 bg-white rounded-xl border border-dashed border-slate-300 min-h-[400px]">
                       <div className="w-20 h-20 bg-white rounded-2xl shadow-sm flex items-center justify-center mb-6 text-black/20">
                         <User size={40} />
                       </div>
@@ -4489,20 +4700,83 @@ Thank you for choosing ${hotelSettings.hotel_name}!
               </div>
             </div>
 
-            <div className="bg-white rounded-3xl shadow-sm border border-black/5 overflow-hidden">
-              <div className="overflow-x-auto">
+            <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+              {/* Mobile Cards */}
+              <div className="md:hidden divide-y divide-slate-100">
+                {allBookings
+                  .filter(b =>
+                    !b.is_billed && b.status === 'confirmed' && (
+                      b.guest_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                      b.room_number.toLowerCase().includes(searchQuery.toLowerCase())
+                    )
+                  )
+                  .sort((a, b) => new Date(b.check_in).getTime() - new Date(a.check_in).getTime())
+                  .map(booking => {
+                    const nights = calculateNights(booking.check_in, booking.check_out);
+                    const fKey = booking.booking_id || String(booking.id);
+                    const folio = folioLedger[fKey];
+                    const summary = computeGroupFolioSummary([booking], folio, includeDsdaMap[booking.id] ?? true, 'GST');
+                    return (
+                      <div key={booking.id} className="p-4 space-y-3">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="font-semibold text-sm text-slate-900 truncate">{booking.guest_name}</p>
+                            <p className="text-xs text-slate-500 font-mono tabular-nums">
+                              Room #{booking.room_number} · {formatDateDDMMYYYY(booking.check_in)} – {formatDateDDMMYYYY(booking.check_out)} ({nights}n)
+                            </p>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <p className="font-mono text-sm font-semibold text-slate-900 tabular-nums">{formatINR(summary.grandTotal, 0)}</p>
+                            <p className={`text-[11px] font-mono tabular-nums ${summary.balanceDue > 0 ? 'text-rose-600' : 'text-emerald-700'}`}>
+                              {summary.balanceDue > 0 ? `Due ${formatINR(summary.balanceDue, 0)}` : 'Paid'}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => setFolioBookingKey(fKey)}
+                            className="flex-1 h-9 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center justify-center gap-1.5"
+                          >
+                            <Wallet size={13} /> Folio
+                          </button>
+                          <button
+                            onClick={() => {
+                              downloadReceiptForBooking(booking, includeDsdaMap[booking.id] ?? true, undefined, false, true, billDate);
+                              alert("Normal Bill generated and saved to All Bills history.");
+                            }}
+                            className="flex-1 h-9 rounded-lg bg-slate-100 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5"
+                          >
+                            <Printer size={13} /> Normal
+                          </button>
+                          <button
+                            onClick={() => {
+                              generateGSTBillPDF(booking, includeDsdaMap[booking.id] ?? true, undefined, false, true, billDate);
+                              alert("GST Bill generated and saved to All Bills history.");
+                            }}
+                            className="flex-1 h-9 rounded-lg bg-primary text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5"
+                          >
+                            <FileText size={13} /> GST
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+
+              {/* Desktop Table */}
+              <div className="hidden md:block overflow-x-auto">
                 <table className="w-full text-left">
                   <thead>
-                    <tr className="border-b border-black/5">
-                      <th className="px-8 py-4 text-[10px] font-bold uppercase tracking-widest text-black/40">Guest</th>
-                      <th className="px-8 py-4 text-[10px] font-bold uppercase tracking-widest text-black/40">Room</th>
-                      <th className="px-8 py-4 text-[10px] font-bold uppercase tracking-widest text-black/40">Stay Dates</th>
-                      <th className="px-8 py-4 text-[10px] font-bold uppercase tracking-widest text-black/40">Base Price</th>
-                      <th className="px-8 py-4 text-[10px] font-bold uppercase tracking-widest text-black/40">GST</th>
-                      <th className="px-8 py-4 text-[10px] font-bold uppercase tracking-widest text-black/40 text-right">Actions</th>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
+                      <th className="px-6 py-3">Guest</th>
+                      <th className="px-4 py-3">Room</th>
+                      <th className="px-4 py-3">Stay Dates</th>
+                      <th className="px-4 py-3 text-right">Folio Total (GST)</th>
+                      <th className="px-4 py-3 text-right">Paid / Due</th>
+                      <th className="px-6 py-3 text-right">Actions</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-black/5">
+                  <tbody className="divide-y divide-slate-100">
                     {allBookings
                       .filter(b => 
                         !b.is_billed && b.status === 'confirmed' && (
@@ -4513,60 +4787,72 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                       .sort((a, b) => new Date(b.check_in).getTime() - new Date(a.check_in).getTime())
                       .map(booking => {
                         const nights = calculateNights(booking.check_in, booking.check_out);
+                        const fKey = booking.booking_id || String(booking.id);
+                        const folio = folioLedger[fKey];
+                        const summary = computeGroupFolioSummary([booking], folio, includeDsdaMap[booking.id] ?? true, 'GST');
                         return (
-                          <tr key={booking.id} className="hover:bg-black/[0.01]">
-                            <td className="px-8 py-4">
-                              <p className="font-bold text-sm">{booking.guest_name}</p>
-                              <p className="text-[10px] text-black/40">{booking.guest_phone}</p>
+                          <tr key={booking.id} className="hover:bg-slate-50/70 transition-colors">
+                            <td className="px-6 py-4">
+                              <p className="font-semibold text-sm text-slate-900">{booking.guest_name}</p>
+                              <p className="text-xs text-slate-500 font-mono tabular-nums">{booking.guest_phone}</p>
                             </td>
-                            <td className="px-8 py-4">
-                              <p className="font-bold text-sm">#{booking.room_number}</p>
-                              <p className="text-[10px] text-black/40">{booking.room_type}</p>
+                            <td className="px-4 py-4">
+                              <p className="font-mono font-semibold text-sm text-slate-900 tabular-nums">#{booking.room_number}</p>
+                              <p className="text-xs text-slate-500">{booking.room_type}</p>
                             </td>
-                            <td className="px-8 py-4">
-                              <p className="text-sm font-medium">{formatDateDDMMYYYY(booking.check_in)} - {formatDateDDMMYYYY(booking.check_out)}</p>
-                              <p className="text-[10px] text-black/40">{nights} days</p>
+                            <td className="px-4 py-4">
+                              <p className="text-xs font-mono font-medium text-slate-800 tabular-nums">{formatDateDDMMYYYY(booking.check_in)} – {formatDateDDMMYYYY(booking.check_out)}</p>
+                              <p className="text-xs text-slate-500">{nights} {nights === 1 ? 'night' : 'nights'}{summary.extraSubtotal > 0 ? ` · Extras ${formatINR(summary.extraSubtotal, 0)}` : ''}</p>
                             </td>
-                            <td className="px-8 py-4">
-                              <p className="text-sm font-medium">Rs. {booking.room_price * nights}</p>
+                            <td className="px-4 py-4 text-right font-mono tabular-nums">
+                              <p className="text-sm font-semibold text-slate-900">{formatINR(summary.grandTotal)}</p>
+                              <p className="text-[11px] text-slate-500">GST {formatINR(summary.totalGst)}</p>
                             </td>
-                            <td className="px-8 py-4">
-                              <p className="text-sm font-medium">Rs. {((booking.room_price * nights) * (booking.room_price >= 7500 ? 0.18 : booking.room_price >= 1000 ? 0.05 : 0)).toFixed(2)}</p>
+                            <td className="px-4 py-4 text-right font-mono tabular-nums">
+                              <p className="text-xs text-emerald-700 font-medium">Paid {formatINR(summary.totalPaid, 0)}</p>
+                              <p className={`text-xs font-semibold ${summary.balanceDue > 0 ? 'text-rose-600' : 'text-slate-500'}`}>
+                                Due {formatINR(summary.balanceDue, 0)}
+                              </p>
                             </td>
-                            <td className="px-8 py-4">
-                              <div className="flex items-center justify-end gap-6">
-                                <div className="flex items-center gap-2">
+                            <td className="px-6 py-4">
+                              <div className="flex items-center justify-end gap-3">
+                                <label htmlFor={`dsda-${booking.id}`} className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer whitespace-nowrap">
                                   <input 
                                     type="checkbox"
                                     id={`dsda-${booking.id}`}
                                     checked={includeDsdaMap[booking.id] ?? true}
                                     onChange={(e) => setIncludeDsdaMap({...includeDsdaMap, [booking.id]: e.target.checked})}
-                                    className="w-4 h-4 rounded border-black/10 text-primary focus:ring-primary"
+                                    className="w-3.5 h-3.5 rounded border-slate-300 text-primary focus:ring-primary"
                                   />
-                                  <label htmlFor={`dsda-${booking.id}`} className="text-[10px] font-bold uppercase tracking-widest text-black/30">Inc. {hotelSettings.additional_charge_name || 'DSDA'}</label>
-                                </div>
-                                <div className="flex items-center gap-3">
-                                  <button 
-                                    onClick={() => {
-                                      downloadReceiptForBooking(booking, includeDsdaMap[booking.id] ?? true, undefined, false, true, billDate);
-                                      alert("Normal Bill generated and saved to All Bills history.");
-                                    }}
-                                    className="px-4 py-2 bg-black/5 text-black/60 rounded-lg text-xs font-bold hover:bg-black/10 transition-all flex items-center gap-2"
-                                  >
-                                    <Printer size={14} />
-                                    Normal Bill
-                                  </button>
-                                  <button 
-                                    onClick={() => {
-                                      generateGSTBillPDF(booking, includeDsdaMap[booking.id] ?? true, undefined, false, true, billDate);
-                                      alert("GST Bill generated and saved to All Bills history.");
-                                    }}
-                                    className="px-4 py-2 bg-primary-light text-primary-text rounded-lg text-xs font-bold hover:bg-primary-light/80 transition-all flex items-center gap-2"
-                                  >
-                                    <FileText size={14} />
-                                    GST Bill
-                                  </button>
-                                </div>
+                                  <span>{hotelSettings.additional_charge_name || 'DSDA'}</span>
+                                </label>
+                                <button
+                                  onClick={() => setFolioBookingKey(fKey)}
+                                  className="px-3 py-1.5 border border-slate-200 bg-white text-slate-700 rounded-lg text-xs font-semibold hover:bg-slate-50 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
+                                >
+                                  <Wallet size={13} />
+                                  Folio
+                                </button>
+                                <button 
+                                  onClick={() => {
+                                    downloadReceiptForBooking(booking, includeDsdaMap[booking.id] ?? true, undefined, false, true, billDate);
+                                    alert("Normal Bill generated and saved to All Bills history.");
+                                  }}
+                                  className="px-3 py-1.5 bg-slate-100 text-slate-700 rounded-lg text-xs font-semibold hover:bg-slate-200 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
+                                >
+                                  <Printer size={13} />
+                                  Normal
+                                </button>
+                                <button 
+                                  onClick={() => {
+                                    generateGSTBillPDF(booking, includeDsdaMap[booking.id] ?? true, undefined, false, true, billDate);
+                                    alert("GST Bill generated and saved to All Bills history.");
+                                  }}
+                                  className="px-3 py-1.5 bg-primary text-white rounded-lg text-xs font-semibold hover:bg-primary-hover transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
+                                >
+                                  <FileText size={13} />
+                                  GST Bill
+                                </button>
                               </div>
                             </td>
                           </tr>
@@ -4699,81 +4985,148 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                 )}
 
                 {/* Summary Totals */}
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                  <div className="bg-white p-6 rounded-3xl border border-black/5 shadow-sm">
-                    <p className="text-[10px] font-bold uppercase tracking-widest text-black/40 mb-1">Total Sale (Grand Total)</p>
-                    <p className="text-2xl font-bold text-black">Rs. {totalSale.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
-                    <div className="mt-2 flex items-center gap-1 text-[10px] text-emerald-600 font-bold">
-                      <TrendingUp size={12} />
-                      <span>Gross Revenue</span>
-                    </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 bg-white rounded-xl border border-slate-200 overflow-hidden divide-y md:divide-y-0 md:divide-x divide-slate-200">
+                  <div className="p-6">
+                    <p className="text-xs font-medium text-slate-500 mb-2">Total Sale (Gross)</p>
+                    <p className="font-mono text-2xl font-semibold text-slate-900 tabular-nums">
+                      ₹{totalSale.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </p>
+                    <p className="mt-2 text-xs text-slate-500 font-mono tabular-nums">
+                      {filteredBills.length} {filteredBills.length === 1 ? 'invoice' : 'invoices'} in period
+                    </p>
                   </div>
                   
-                  <div className="bg-white p-6 rounded-3xl border border-black/5 shadow-sm">
-                    <p className="text-[10px] font-bold uppercase tracking-widest text-black/40 mb-1">Total GST Collected</p>
-                    <p className="text-2xl font-bold text-primary">Rs. {totalGST.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
-                    <div className="mt-2 flex items-center gap-1 text-[10px] text-primary font-bold">
-                      <FileText size={12} />
-                      <span>Tax Liability</span>
-                    </div>
+                  <div className="p-6">
+                    <p className="text-xs font-medium text-slate-500 mb-2">Total GST Collected</p>
+                    <p className="font-mono text-2xl font-semibold text-primary tabular-nums">
+                      ₹{totalGST.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </p>
+                    <p className="mt-2 text-xs text-slate-500">Tax liability summary</p>
                   </div>
 
-                  <div className="bg-white p-6 rounded-3xl border border-black/5 shadow-sm">
-                    <p className="text-[10px] font-bold uppercase tracking-widest text-black/40 mb-1">Net Sale (Without GST)</p>
-                    <p className="text-2xl font-bold text-emerald-600">Rs. {totalWithoutGST.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
-                    <div className="mt-2 flex items-center gap-1 text-[10px] text-emerald-600 font-bold">
-                      <ArrowUpRight size={12} />
-                      <span>Net Revenue</span>
-                    </div>
+                  <div className="p-6">
+                    <p className="text-xs font-medium text-slate-500 mb-2">Net Sale (Excluding GST)</p>
+                    <p className="font-mono text-2xl font-semibold text-emerald-700 tabular-nums">
+                      ₹{totalWithoutGST.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </p>
+                    <p className="mt-2 text-xs text-slate-500">Net room & package revenue</p>
                   </div>
                 </div>
 
-                <div className="bg-white rounded-3xl shadow-sm border border-black/5 overflow-hidden">
-                  <div className="overflow-x-auto">
+                <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+                  {/* Mobile Invoice Cards */}
+                  <div className="md:hidden divide-y divide-slate-100">
+                    {filteredBills
+                      .slice()
+                      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+                      .map(bill => {
+                        const billRooms = (() => { try { return JSON.parse(bill.rooms_data || '[]'); } catch { return []; } })();
+                        return (
+                          <div key={bill.id} className="p-4 space-y-2.5">
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="min-w-0">
+                                <p className="font-mono text-xs font-semibold text-primary truncate">{bill.invoice_id}</p>
+                                <p className="font-semibold text-sm text-slate-900 truncate mt-0.5">{bill.guest_name}</p>
+                                <p className="text-xs text-slate-500 font-mono tabular-nums">
+                                  {billRooms.map((r: any) => `#${r.room_number}`).join(', ')} · {bill.bill_type} · {formatDateDDMMYYYY(bill.check_in)}
+                                </p>
+                              </div>
+                              <div className="text-right shrink-0">
+                                <p className="font-mono text-sm font-semibold text-slate-900 tabular-nums">
+                                  {formatINR(Number(bill.total_amount) || 0, 0)}
+                                </p>
+                                {Number(bill.gst_amount) > 0 && (
+                                  <p className="text-[11px] font-mono text-slate-500 tabular-nums">
+                                    GST {formatINR(Number(bill.gst_amount), 0)}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 pt-1">
+                              <button
+                                onClick={() => setEditingBill(bill)}
+                                className="flex-1 h-9 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center justify-center gap-1.5"
+                              >
+                                <Pencil size={13} /> Edit
+                              </button>
+                              <button
+                                onClick={() => downloadBillFromHistory(bill)}
+                                className="flex-1 h-9 rounded-lg bg-primary text-white text-xs font-semibold hover:bg-primary-hover inline-flex items-center justify-center gap-1.5"
+                              >
+                                <Download size={13} /> PDF
+                              </button>
+                              <button
+                                onClick={() => deleteBill(bill.id)}
+                                className="h-9 px-3 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 inline-flex items-center justify-center"
+                                title="Delete Bill"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
+
+                  {/* Desktop Invoice Table */}
+                  <div className="hidden md:block overflow-x-auto">
                     <table className="w-full text-left">
                       <thead>
-                        <tr className="border-b border-black/5">
-                          <th className="px-8 py-4 text-[10px] font-bold uppercase tracking-widest text-black/40">Invoice ID</th>
-                          <th className="px-8 py-4 text-[10px] font-bold uppercase tracking-widest text-black/40">Guest</th>
-                          <th className="px-8 py-4 text-[10px] font-bold uppercase tracking-widest text-black/40">Room(s)</th>
-                          <th className="px-8 py-4 text-[10px] font-bold uppercase tracking-widest text-black/40">Stay Dates</th>
-                          <th className="px-8 py-4 text-[10px] font-bold uppercase tracking-widest text-black/40 text-right">Actions</th>
+                        <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
+                          <th className="px-6 py-3">Invoice ID</th>
+                          <th className="px-4 py-3">Guest</th>
+                          <th className="px-4 py-3">Room(s)</th>
+                          <th className="px-4 py-3">Stay Dates</th>
+                          <th className="px-4 py-3 text-right">Amount / GST</th>
+                          <th className="px-6 py-3 text-right">Actions</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-black/5">
+                      <tbody className="divide-y divide-slate-100">
                         {filteredBills
+                          .slice()
                           .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
                           .map(bill => {
-                        const rooms = JSON.parse(bill.rooms_data || '[]');
+                        const billRooms = (() => { try { return JSON.parse(bill.rooms_data || '[]'); } catch { return []; } })();
                         return (
-                          <tr key={bill.id} className="hover:bg-black/[0.01]">
-                            <td className="px-8 py-4">
-                              <p className="font-mono text-xs font-bold text-primary">{bill.invoice_id}</p>
+                          <tr key={bill.id} className="hover:bg-slate-50/70 transition-colors">
+                            <td className="px-6 py-3.5 whitespace-nowrap">
+                              <p className="font-mono text-xs font-semibold text-primary tabular-nums">{bill.invoice_id}</p>
                             </td>
-                            <td className="px-8 py-4">
-                              <p className="font-bold text-sm">{bill.guest_name}</p>
-                              <p className="text-[10px] text-black/40">{bill.guest_phone}</p>
+                            <td className="px-4 py-3.5">
+                              <p className="font-semibold text-sm text-slate-900">{bill.guest_name}</p>
+                              <p className="text-xs text-slate-500 font-mono tabular-nums">{bill.guest_phone}</p>
                             </td>
-                            <td className="px-8 py-4">
-                              <p className="font-bold text-sm">{rooms.map((r: any) => `#${r.room_number}`).join(', ')}</p>
-                              <p className="text-[10px] text-black/40">{bill.bill_type} Bill</p>
+                            <td className="px-4 py-3.5 whitespace-nowrap">
+                              <p className="font-mono font-medium text-sm text-slate-900 tabular-nums">{billRooms.map((r: any) => `#${r.room_number}`).join(', ')}</p>
+                              <p className="text-xs text-slate-500">{bill.bill_type} Bill</p>
                             </td>
-                            <td className="px-8 py-4">
-                              <p className="text-sm font-medium">{formatDateDDMMYYYY(bill.check_in)} - {formatDateDDMMYYYY(bill.check_out)}</p>
-                              <p className="text-[10px] text-black/40">Total: Rs. {bill.total_amount}</p>
+                            <td className="px-4 py-3.5 whitespace-nowrap">
+                              <p className="text-xs font-mono font-medium text-slate-700 tabular-nums">{formatDateDDMMYYYY(bill.check_in)} – {formatDateDDMMYYYY(bill.check_out)}</p>
                             </td>
-                            <td className="px-8 py-4">
-                              <div className="flex items-center justify-end gap-3">
+                            <td className="px-4 py-3.5 text-right whitespace-nowrap font-mono tabular-nums">
+                              <p className="text-sm font-semibold text-slate-900">{formatINR(Number(bill.total_amount) || 0)}</p>
+                              <p className="text-[11px] text-slate-500">GST {formatINR(Number(bill.gst_amount) || 0)}</p>
+                            </td>
+                            <td className="px-6 py-3.5 whitespace-nowrap">
+                              <div className="flex items-center justify-end gap-1.5">
+                                <button 
+                                  onClick={() => setEditingBill(bill)}
+                                  className="px-2.5 py-1.5 border border-slate-200 bg-white hover:bg-slate-50 rounded-lg text-slate-700 text-xs font-semibold transition-colors inline-flex items-center gap-1"
+                                  title="Edit & Recalculate Invoice"
+                                >
+                                  <Pencil size={13} />
+                                  Edit
+                                </button>
                                 <button 
                                   onClick={() => downloadBillFromHistory(bill)}
-                                  className="p-2 hover:bg-primary/10 rounded-lg text-primary hover:text-primary-hover transition-all"
+                                  className="p-2 hover:bg-primary-light rounded-lg text-primary hover:text-primary-hover transition-colors"
                                   title="Download PDF"
                                 >
                                   <Download size={16} />
                                 </button>
                                 <button 
                                   onClick={() => deleteBill(bill.id)}
-                                  className="p-2 hover:bg-rose-50 rounded-lg text-rose-400 hover:text-rose-600 transition-all"
+                                  className="p-2 hover:bg-rose-50 rounded-lg text-rose-400 hover:text-rose-600 transition-colors"
                                   title="Delete Bill"
                                 >
                                   <Trash2 size={16} />
@@ -4783,10 +5136,10 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                           </tr>
                         );
                       })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
           </motion.div>
         );
       })()
@@ -4805,7 +5158,7 @@ Thank you for choosing ${hotelSettings.hotel_name}!
 
             <div className="grid lg:grid-cols-3 gap-8">
               <div className="lg:col-span-1 space-y-8">
-                <div className="bg-white rounded-3xl p-8 shadow-sm border border-black/5">
+                <div className="bg-white rounded-xl p-6 border border-slate-200">
                   <h3 className="text-xl font-semibold mb-6 flex items-center gap-2">
                     <Settings className="text-primary" size={20} />
                     Hotel Information
@@ -4974,7 +5327,7 @@ Thank you for choosing ${hotelSettings.hotel_name}!
 
 
 
-                <div className="bg-white rounded-3xl p-8 shadow-sm border border-black/5">
+                <div className="bg-white rounded-xl p-6 border border-slate-200">
                   <h3 className="text-xl font-semibold mb-6 flex items-center gap-2">
                     <Info className="text-primary" size={20} />
                     System Information
@@ -5052,7 +5405,7 @@ Thank you for choosing ${hotelSettings.hotel_name}!
               </div>
 
               <div className="lg:col-span-2">
-                <div className="bg-white rounded-3xl border border-black/5 shadow-sm overflow-hidden">
+                <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
                   <div className="px-8 py-6 border-b border-black/5 bg-black/[0.01]">
                     <h3 className="font-bold">Current Inventory</h3>
                   </div>
@@ -5106,7 +5459,7 @@ Thank you for choosing ${hotelSettings.hotel_name}!
             </div>
 
             {/* Daily Stay Reminders Section (WhatsApp & Telegram) */}
-            <div className="bg-white rounded-3xl border border-black/5 shadow-sm p-8 mt-8">
+            <div className="bg-white rounded-xl border border-slate-200 p-8 mt-8">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6 pb-6 border-b border-black/5">
                 <div className="flex items-start gap-3">
                   <div className="w-12 h-12 bg-indigo-50 text-indigo-600 rounded-2xl flex items-center justify-center flex-shrink-0">
@@ -5495,7 +5848,7 @@ Thank you for choosing ${hotelSettings.hotel_name}!
 
             <div className="grid lg:grid-cols-12 gap-12">
               <div className="lg:col-span-4">
-                <div className="bg-white rounded-3xl p-8 shadow-sm border border-black/5 sticky top-24">
+                <div className="bg-white rounded-xl p-6 border border-slate-200 sticky top-24">
                   <h3 className="text-xl font-semibold mb-6 flex items-center gap-2">
                     <Plus className="text-primary" size={20} />
                     {editingRoom ? 'Edit Room' : 'Add New Room'}
@@ -5579,49 +5932,59 @@ Thank you for choosing ${hotelSettings.hotel_name}!
               </div>
 
               <div className="lg:col-span-8">
-                <div className="grid md:grid-cols-2 gap-6">
-                  {rooms.map(room => (
+                <div className="grid md:grid-cols-2 gap-5">
+                  {rooms
+                    .slice()
+                    .sort((a, b) => String(a.room_number).localeCompare(String(b.room_number), undefined, { numeric: true }))
+                    .map(room => (
                     <motion.div 
                       key={room.id}
                       layout
-                      initial={{ opacity: 0, scale: 0.95 }}
-                      animate={{ opacity: 1, scale: 1 }}
-                      className="bg-white rounded-3xl p-6 shadow-sm border border-black/5 group hover:border-primary transition-all"
+                      initial={{ opacity: 0, y: 8 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      className="bg-white rounded-xl overflow-hidden border border-slate-200 group hover:border-primary/60 transition-colors flex flex-col"
                     >
-                      <div className="flex justify-between items-start mb-4">
-                        <div className="w-12 h-12 bg-primary-light rounded-2xl flex items-center justify-center text-primary">
-                          <Bed size={24} />
-                        </div>
-                        <div className="flex gap-2 transition-opacity">
+                      <div className="relative aspect-[16/9] bg-slate-100 overflow-hidden">
+                        <RoomImage
+                          roomType={room.type}
+                          customUrl={room.image_url}
+                          alt={`Room ${room.room_number} — ${room.type}`}
+                          className="w-full h-full group-hover:scale-[1.02] transition-transform duration-300"
+                        />
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent" aria-hidden="true" />
+                        <div className="absolute top-3 right-3 flex gap-1.5">
                           <button 
                             onClick={() => setEditingRoom(room)}
-                            className="p-2 bg-black/5 hover:bg-black/10 rounded-lg text-black/60 transition-all"
+                            className="p-2 bg-white/95 hover:bg-white rounded-lg text-slate-700 shadow-xs transition-colors"
                             title="Edit Room"
                           >
-                            <Settings size={16} />
+                            <Settings size={14} />
                           </button>
                           <button 
                             onClick={() => handleDeleteRoom(room.id)}
-                            className="p-2 bg-rose-50 hover:bg-rose-100 rounded-lg text-rose-600 transition-all"
+                            className="p-2 bg-white/95 hover:bg-rose-50 rounded-lg text-rose-600 shadow-xs transition-colors"
                             title="Delete Room"
                           >
-                            <Trash2 size={16} />
+                            <Trash2 size={14} />
                           </button>
                         </div>
-                      </div>
-                      <div className="flex items-center justify-between mb-2">
-                        <h4 className="text-xl font-bold">Room {room.room_number}</h4>
-                      </div>
-                      <p className="text-sm text-black/40 mb-4">{room.type}</p>
-                      <div className="flex items-center justify-between pt-4 border-t border-black/5">
-                        <div>
-                          <p className="text-[10px] font-bold uppercase tracking-widest text-black/30">Price</p>
-                          <p className="text-lg font-bold text-primary">Rs. {room.price}</p>
+                        <div className="absolute bottom-3 left-4 right-4 flex items-end justify-between text-white">
+                          <h4 className="font-mono text-xl font-semibold tracking-tight tabular-nums">
+                            Room {room.room_number}
+                          </h4>
+                          <span className="font-mono text-sm font-semibold tabular-nums">
+                            ₹{Number(room.price || 0).toLocaleString('en-IN')}/night
+                          </span>
                         </div>
-                        <div className="text-right">
-                          <p className="text-[10px] font-bold uppercase tracking-widest text-black/30">Plan</p>
-                          <p className="text-sm font-semibold">{room.plan}</p>
+                      </div>
+                      <div className="p-4 flex items-center justify-between gap-4 border-t border-slate-100">
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-slate-900 truncate">{room.type}</p>
+                          <p className="text-xs text-slate-500 truncate mt-0.5">{room.description || 'Standard room amenities'}</p>
                         </div>
+                        <span className="text-xs font-medium text-slate-600 shrink-0 whitespace-nowrap">
+                          {room.plan || 'Only Room'}
+                        </span>
                       </div>
                     </motion.div>
                   ))}
@@ -5635,29 +5998,19 @@ Thank you for choosing ${hotelSettings.hotel_name}!
             animate={{ opacity: 1, y: 0 }}
             className="space-y-8 max-w-5xl mx-auto"
           >
-            {/* AI Assistant Header Banner */}
-            <div className="bg-gradient-to-r from-primary/10 via-amber-50 to-primary/5 rounded-3xl p-6 md:p-8 border border-primary/20 shadow-sm relative overflow-hidden">
-              <div className="absolute top-0 right-0 p-8 opacity-10 pointer-events-none">
-                <Sparkles size={160} className="text-primary" />
-              </div>
-
-              <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-6 relative z-10">
+            {/* Quick Booking Desk Header */}
+            <div className="bg-white rounded-xl p-6 border border-slate-200">
+              <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-5">
                 <div className="flex items-start gap-4">
-                  <div className="w-14 h-14 bg-primary text-white rounded-2xl flex items-center justify-center shadow-lg shadow-primary/30 flex-shrink-0">
-                    <Sparkles size={28} className="animate-pulse" />
+                  <div className="w-11 h-11 bg-primary-light text-primary rounded-lg flex items-center justify-center flex-shrink-0 border border-primary/15">
+                    <MessageSquare size={20} strokeWidth={1.75} />
                   </div>
                   <div>
-                    <div className="flex items-center gap-3 flex-wrap">
-                      <h2 className="text-2xl md:text-3xl font-bold tracking-tight text-gray-900">
-                        AI Booking & Auto-Billing Chatbot
-                      </h2>
-                      <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-100 text-emerald-800 text-xs font-bold rounded-full">
-                        <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                        Gemini 3.6 Flash Active
-                      </span>
-                    </div>
-                    <p className="text-sm text-gray-600 mt-1 max-w-2xl">
-                      Simply share stay details in plain text (e.g., <span className="font-semibold text-gray-900">"Book Room 101 for Sankha Suvra Pal from 2026-08-10 to 2026-08-12 at Rs. 2000/night"</span>). The AI automatically creates the booking, generates the bill, and saves it into <span className="font-semibold text-primary">View Bookings</span> & <span className="font-semibold text-primary">View Bills</span>!
+                    <h2 className="text-xl font-semibold tracking-tight text-slate-900">
+                      Quick Booking Desk
+                    </h2>
+                    <p className="text-sm text-slate-500 mt-1 max-w-2xl">
+                      Enter stay details in plain text (for example, <span className="font-medium text-slate-800">"Book Room 101 for Sankha Suvra Pal from 2026-08-10 to 2026-08-12 at Rs. 2000/night"</span>) to create the reservation and save its invoice automatically.
                     </p>
                   </div>
                 </div>
@@ -5725,7 +6078,7 @@ Thank you for choosing ${hotelSettings.hotel_name}!
 
             {/* Quick Form Mode */}
             {showQuickForm ? (
-              <div className="bg-white rounded-3xl p-6 md:p-8 shadow-sm border border-gray-200">
+              <div className="bg-white rounded-xl p-6 md:p-8 border border-slate-200">
                 <div className="flex items-center justify-between mb-6 pb-4 border-b border-gray-100">
                   <h3 className="text-xl font-bold flex items-center gap-2">
                     <List className="text-primary" size={22} />
@@ -5884,7 +6237,7 @@ Thank you for choosing ${hotelSettings.hotel_name}!
             ) : null}
 
             {/* Chat Container */}
-            <div className="bg-white rounded-3xl shadow-sm border border-gray-200 overflow-hidden flex flex-col h-[600px]">
+            <div className="bg-white rounded-xl border border-slate-200 overflow-hidden flex flex-col h-[600px]">
               {/* Chat Messages */}
               <div className="flex-1 p-6 overflow-y-auto space-y-6 bg-gray-50/50">
                 {aiMessages.map((msg) => (
@@ -6057,18 +6410,6 @@ Thank you for choosing ${hotelSettings.hotel_name}!
           </motion.div>
         ) : null}
       </main>
-
-      {/* Floating AI Chat Assistant Trigger Button */}
-      {activeView !== 'ai_chatbot' && (
-        <button
-          onClick={() => setActiveView('ai_chatbot')}
-          className="fixed bottom-6 right-6 z-50 px-5 py-3.5 bg-primary text-white rounded-full shadow-2xl hover:bg-primary-hover hover:scale-105 active:scale-95 transition-all flex items-center gap-2.5 font-bold text-sm border-2 border-white/20"
-          title="Open AI Booking & Auto-Billing Chatbot"
-        >
-          <Sparkles size={20} className="animate-pulse" />
-          <span>AI Booking Assistant</span>
-        </button>
-      )}
 
       {/* Booking Review Modal */}
       <AnimatePresence>
@@ -6587,7 +6928,7 @@ Thank you for choosing ${hotelSettings.hotel_name}!
               initial={{ opacity: 0, scale: 0.9, y: 20 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.9, y: 20 }}
-              className="relative w-full max-w-2xl bg-white rounded-3xl shadow-2xl overflow-hidden"
+              className="relative w-full max-w-2xl bg-white rounded-2xl shadow-2xl overflow-hidden border border-slate-200"
             >
               <div className="bg-primary p-8 text-white">
                 <h3 className="text-2xl font-bold">Review Your Booking</h3>
@@ -6700,26 +7041,22 @@ Thank you for choosing ${hotelSettings.hotel_name}!
       </AnimatePresence>
 
       {/* Footer */}
-      <footer className="max-w-7xl mx-auto px-6 py-12 border-t border-black/5 mt-12">
-        <div className="flex flex-col md:flex-row justify-between items-center gap-6">
-          <div className="flex items-center gap-2 text-black/40">
+      <footer className="mt-auto border-t border-slate-200 bg-white/60">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-5 flex flex-col sm:flex-row justify-between items-center gap-3">
+          <div className="flex items-center gap-2.5 text-slate-500">
             {hotelSettings.logo_url ? (
-              <img src={hotelSettings.logo_url} alt="Logo" className="w-6 h-6 object-cover rounded" referrerPolicy="no-referrer" />
+              <img src={hotelSettings.logo_url} alt="Logo" className="w-5 h-5 object-cover rounded" referrerPolicy="no-referrer" />
             ) : (
-              <Hotel size={18} />
+              <Hotel size={15} />
             )}
-            <span className="text-sm font-medium">© 2026 {hotelSettings.hotel_name} Management System</span>
+            <span className="text-xs font-medium">© {new Date().getFullYear()} {hotelSettings.hotel_name || 'Golden Peacock'} Property Management System</span>
           </div>
-          <div className="text-center md:text-right">
-            <p className="text-xs text-black/30 mb-2">{hotelSettings.contact_info}</p>
-            <div className="flex gap-8 text-sm font-medium text-black/40">
-              <a href="#" className="hover:text-black transition-colors">Privacy Policy</a>
-              <a href="#" className="hover:text-black transition-colors">Terms of Service</a>
-              <a href="#" className="hover:text-black transition-colors">Support</a>
-            </div>
-          </div>
+          {hotelSettings.contact_info && (
+            <p className="text-xs text-slate-400">{hotelSettings.contact_info}</p>
+          )}
         </div>
       </footer>
+      </div>{/* End Right Workspace Column */}
       {/* Edit Booking Modal */}
       <AnimatePresence>
         {editingBooking && (
@@ -6735,7 +7072,7 @@ Thank you for choosing ${hotelSettings.hotel_name}!
               initial={{ opacity: 0, scale: 0.9, y: 20 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.9, y: 20 }}
-              className="relative w-full max-w-md bg-white rounded-3xl shadow-2xl overflow-hidden"
+              className="relative w-full max-w-md bg-white rounded-2xl shadow-2xl overflow-hidden border border-slate-200"
             >
               <div className="bg-primary p-6 text-white">
                 <h3 className="text-xl font-bold">Change Booking Details</h3>
@@ -6795,6 +7132,55 @@ Thank you for choosing ${hotelSettings.hotel_name}!
           </div>
         )}
       </AnimatePresence>
+
+      {/* Stay Folio & Payment Ledger Drawer */}
+      {folioBookingKey && (() => {
+        const groupBookings = allBookings.filter(
+          b => b.status === 'confirmed' && (b.booking_id || String(b.id)) === folioBookingKey
+        );
+        if (groupBookings.length === 0) return null;
+        return (
+          <StayFolioDrawer
+            groupBookings={groupBookings}
+            folio={folioLedger[folioBookingKey]}
+            additionalChargeName={hotelSettings.additional_charge_name || 'DSDA Charge'}
+            formatDate={formatDateDDMMYYYY}
+            saving={savingFolio}
+            onClose={() => setFolioBookingKey(null)}
+            onSaveFolio={saveFolioToDb}
+            onEditGuest={(bk) => {
+              setFolioBookingKey(null);
+              handleEditBooking(bk);
+            }}
+            onGenerateNormalBill={(lead, grp) => {
+              downloadReceiptForBooking(lead, true, grp, false, true, billDate);
+              alert("Normal Bill generated and saved to Invoices & Reports.");
+            }}
+            onGenerateGstBill={(lead, grp) => {
+              generateGSTBillPDF(lead, true, grp, false, true, billDate);
+              alert("GST Bill generated and saved to Invoices & Reports.");
+            }}
+          />
+        );
+      })()}
+
+      {/* Safe In-Place Invoice Editor Modal */}
+      {editingBill && (
+        <InvoiceEditorModal
+          bill={editingBill}
+          hotelStateCode={hotelSettings.state_code || '19'}
+          additionalChargeName={hotelSettings.additional_charge_name || 'DSDA Charge'}
+          onClose={() => setEditingBill(null)}
+          onSave={saveUpdatedInvoice}
+        />
+      )}
+
+      {/* Mobile Bottom Quick Navigation */}
+      <MobileBottomNav
+        activeView={activeView}
+        onNavigate={(view) => setActiveView(view)}
+        onOpenMenu={() => setMobileNavOpen(true)}
+      />
     </div>
   );
 }

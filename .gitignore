@@ -6,4 +6,6 @@ coverage/
 *.log
 .env*
 .netlify
+.vercel
+backup_bills_*.json
 !.env.example

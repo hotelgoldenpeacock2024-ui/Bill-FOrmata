@@ -1,0 +1,606 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ArrowRight,
+  BedDouble,
+  CalendarDays,
+  FileText,
+  IndianRupee,
+  LogIn,
+  LogOut,
+  Plus,
+  Download,
+} from 'lucide-react';
+import { ActiveView, PmsBill, PmsBooking, PmsRoom } from './types';
+import { HOTEL_LOBBY_IMAGE } from './RoomImage';
+
+interface OverviewDashboardProps {
+  hotelName: string;
+  hotelAddress: string;
+  rooms: PmsRoom[];
+  bookings: PmsBooking[];
+  bills: PmsBill[];
+  todayDate: string;
+  formatDate: (d: string | Date) => string;
+  onNavigate: (view: ActiveView) => void;
+  onQuickBookRoom: (roomNumber: string, checkInDate: string) => void;
+  onOpenManualBill: () => void;
+  onDownloadBill: (bill: PmsBill) => void;
+  onInspectGuestBooking: (guestName: string) => void;
+}
+
+type RackFilter = 'all' | 'available' | 'occupied' | 'departing';
+
+export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
+  hotelName,
+  hotelAddress,
+  rooms,
+  bookings,
+  bills,
+  todayDate,
+  formatDate,
+  onNavigate,
+  onQuickBookRoom,
+  onOpenManualBill,
+  onDownloadBill,
+  onInspectGuestBooking,
+}) => {
+  const [rackDate, setRackDate] = useState(todayDate);
+  const [rackFilter, setRackFilter] = useState<RackFilter>('all');
+  const [selectedFloor, setSelectedFloor] = useState<string>('all');
+  const [bannerError, setBannerError] = useState(false);
+
+  const currentMonthPrefix = rackDate.slice(0, 7);
+
+  // Active confirmed stays on rackDate
+  const activeStaysMap = useMemo(() => {
+    const map = new Map<string, PmsBooking>();
+    bookings.forEach((b) => {
+      if (b.status !== 'confirmed') return;
+      if (b.check_in <= rackDate && b.check_out > rackDate) {
+        map.set(String(b.room_number), b);
+      }
+    });
+    return map;
+  }, [bookings, rackDate]);
+
+  // Departures scheduled on rackDate
+  const departuresList = useMemo(() => {
+    return bookings
+      .filter((b) => b.status === 'confirmed' && b.check_out === rackDate)
+      .sort((a, b) => a.room_number.localeCompare(b.room_number, undefined, { numeric: true }));
+  }, [bookings, rackDate]);
+
+  const departuresRoomSet = useMemo(
+    () => new Set(departuresList.map((b) => String(b.room_number))),
+    [departuresList]
+  );
+
+  // Arrivals scheduled on rackDate
+  const arrivalsList = useMemo(() => {
+    return bookings
+      .filter((b) => b.status === 'confirmed' && b.check_in === rackDate)
+      .sort((a, b) => a.room_number.localeCompare(b.room_number, undefined, { numeric: true }));
+  }, [bookings, rackDate]);
+
+  // Metrics
+  const totalRooms = rooms.length;
+  const occupiedRoomsCount = useMemo(() => {
+    return rooms.filter((r) => activeStaysMap.has(String(r.room_number))).length;
+  }, [rooms, activeStaysMap]);
+
+  const availableRoomsCount = Math.max(0, totalRooms - occupiedRoomsCount);
+  const occupancyPct = totalRooms > 0 ? Math.round((occupiedRoomsCount / totalRooms) * 100) : 0;
+
+  const monthFinancials = useMemo(() => {
+    const monthBills = bills.filter((b) => (b.check_in || '').startsWith(currentMonthPrefix));
+    const revenue = monthBills.reduce((sum, b) => sum + (Number(b.total_amount) || 0), 0);
+    const gst = monthBills.reduce((sum, b) => sum + (Number(b.gst_amount) || 0), 0);
+    return { revenue, gst, count: monthBills.length };
+  }, [bills, currentMonthPrefix]);
+
+  const pendingBillingCount = useMemo(
+    () => bookings.filter((b) => b.status === 'confirmed' && !b.is_billed).length,
+    [bookings]
+  );
+
+  // Extract floors from room numbers (e.g. 101 -> "1", 205 -> "2", 310 -> "3")
+  const floors = useMemo(() => {
+    const set = new Set<string>();
+    rooms.forEach((r) => {
+      const num = String(r.room_number || '').trim();
+      const floorDigit = num.length >= 3 ? num[0] : 'G';
+      set.add(floorDigit);
+    });
+    return Array.from(set).sort();
+  }, [rooms]);
+
+  const sortedRooms = useMemo(() => {
+    return [...rooms]
+      .filter((r) => {
+        const num = String(r.room_number || '').trim();
+        const floorDigit = num.length >= 3 ? num[0] : 'G';
+        if (selectedFloor !== 'all' && floorDigit !== selectedFloor) return false;
+        const isOccupied = activeStaysMap.has(num);
+        const isDeparting = departuresRoomSet.has(num);
+        if (rackFilter === 'available') return !isOccupied;
+        if (rackFilter === 'occupied') return isOccupied;
+        if (rackFilter === 'departing') return isDeparting;
+        return true;
+      })
+      .sort((a, b) => String(a.room_number).localeCompare(String(b.room_number), undefined, { numeric: true }));
+  }, [rooms, selectedFloor, rackFilter, activeStaysMap, departuresRoomSet]);
+
+  const recentBills = useMemo(() => {
+    return [...bills]
+      .sort((a, b) => new Date(b.created_at || b.check_in).getTime() - new Date(a.created_at || a.check_in).getTime())
+      .slice(0, 6);
+  }, [bills]);
+
+  const selectedDateLabel = useMemo(() => {
+    const parsed = new Date(`${rackDate}T00:00:00`);
+    if (isNaN(parsed.getTime())) return rackDate;
+    return new Intl.DateTimeFormat('en-IN', {
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+    }).format(parsed);
+  }, [rackDate]);
+
+  const monthLabel = useMemo(() => {
+    const parsed = new Date(`${currentMonthPrefix}-01T00:00:00`);
+    if (isNaN(parsed.getTime())) return currentMonthPrefix;
+    return new Intl.DateTimeFormat('en-IN', { month: 'short', year: 'numeric' }).format(parsed);
+  }, [currentMonthPrefix]);
+
+  const inHouseMovements = useMemo(() => {
+    const combined: { type: 'Arrival' | 'Departure'; booking: PmsBooking }[] = [];
+    arrivalsList.forEach((b) => combined.push({ type: 'Arrival', booking: b }));
+    departuresList.forEach((b) => combined.push({ type: 'Departure', booking: b }));
+    return combined;
+  }, [arrivalsList, departuresList]);
+
+  const greeting = useMemo(() => {
+    const hr = new Date().getHours();
+    if (hr < 12) return 'Good morning';
+    if (hr < 17) return 'Good afternoon';
+    return 'Good evening';
+  }, []);
+
+  return (
+    <div className="space-y-6">
+      {/* Architectural Property Header Banner */}
+      <section className="relative overflow-hidden rounded-xl border border-slate-200 bg-[#121821]">
+        {!bannerError && (
+          <img
+            src={HOTEL_LOBBY_IMAGE}
+            alt={`${hotelName} reception lobby`}
+            referrerPolicy="no-referrer"
+            onError={() => setBannerError(true)}
+            className="absolute inset-0 w-full h-full object-cover opacity-55"
+          />
+        )}
+        <div
+          className="absolute inset-0 bg-gradient-to-r from-[#0e141d]/95 via-[#0e141d]/78 to-[#0e141d]/45"
+          aria-hidden="true"
+        />
+
+        <div className="relative px-6 py-7 md:px-8 md:py-8 flex flex-col lg:flex-row lg:items-end justify-between gap-6">
+          <div className="max-w-xl">
+            <p className="text-xs font-medium text-[#e0c182] mb-2">
+              {selectedDateLabel}
+              {hotelAddress ? ` · ${hotelAddress}` : ''}
+            </p>
+            <h1 className="font-serif text-3xl md:text-[38px] font-semibold leading-[1.1] text-white tracking-tight text-balance">
+              {greeting}, Front Desk
+            </h1>
+            <p className="mt-2.5 text-sm text-slate-300 leading-relaxed">
+              {totalRooms > 0
+                ? `${occupiedRoomsCount} of ${totalRooms} rooms occupied today (${availableRoomsCount} ready to sell). ${arrivalsList.length} arrivals and ${departuresList.length} departures scheduled.`
+                : `Welcome to ${hotelName || 'Golden Peacock'}. Add your room inventory to begin tracking live occupancy.`}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            <button
+              onClick={onOpenManualBill}
+              className="px-4 py-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-white border border-white/20 text-sm font-medium transition-colors whitespace-nowrap shrink-0 flex items-center gap-2"
+            >
+              <FileText size={16} strokeWidth={1.75} />
+              Manual Bill
+            </button>
+            <button
+              onClick={() => onNavigate('availability')}
+              className="px-4 py-2.5 rounded-lg bg-primary hover:bg-primary-hover text-white text-sm font-medium transition-colors whitespace-nowrap shrink-0 flex items-center gap-2 shadow-sm"
+            >
+              <Plus size={16} strokeWidth={2} />
+              New Reservation
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* Full-Width 4-Column Hairline KPI Strip */}
+      <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 bg-white border border-slate-200 rounded-xl overflow-hidden divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
+        <div className="p-5 md:p-6">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+            <span>Occupancy Rate</span>
+            <BedDouble size={15} className="text-slate-400" strokeWidth={1.75} />
+          </div>
+          <div className="mt-3 flex items-baseline gap-2.5">
+            <span className="font-mono text-[28px] leading-none font-semibold text-slate-900 tabular-nums">
+              {occupancyPct}%
+            </span>
+            <span className="text-xs text-slate-500 font-mono tabular-nums">
+              {occupiedRoomsCount}/{totalRooms} rooms
+            </span>
+          </div>
+          <div className="mt-3.5 h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
+            <div
+              className="h-full bg-primary rounded-full transition-all duration-300"
+              style={{ width: `${Math.min(100, occupancyPct)}%` }}
+            />
+          </div>
+        </div>
+
+        <div className="p-5 md:p-6">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+            <span>Check-ins ({rackDate === todayDate ? 'Today' : formatDate(rackDate)})</span>
+            <LogIn size={15} className="text-slate-400" strokeWidth={1.75} />
+          </div>
+          <div className="mt-3 flex items-baseline gap-2.5">
+            <span className="font-mono text-[28px] leading-none font-semibold text-slate-900 tabular-nums">
+              {arrivalsList.length}
+            </span>
+            <span className="text-xs text-slate-500">
+              {arrivalsList.length === 1 ? 'room arriving' : 'rooms arriving'}
+            </span>
+          </div>
+          <p className="mt-3 text-xs text-slate-500">
+            Default check-in 10:30 AM
+          </p>
+        </div>
+
+        <div className="p-5 md:p-6">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+            <span>Check-outs ({rackDate === todayDate ? 'Today' : formatDate(rackDate)})</span>
+            <LogOut size={15} className="text-slate-400" strokeWidth={1.75} />
+          </div>
+          <div className="mt-3 flex items-baseline gap-2.5">
+            <span className="font-mono text-[28px] leading-none font-semibold text-slate-900 tabular-nums">
+              {departuresList.length}
+            </span>
+            <span className="text-xs text-slate-500">
+              {pendingBillingCount > 0 ? `${pendingBillingCount} unbilled stays` : 'all stays billed'}
+            </span>
+          </div>
+          <p className="mt-3 text-xs text-slate-500">
+            Default check-out 09:30 AM
+          </p>
+        </div>
+
+        <div className="p-5 md:p-6">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+            <span>Revenue ({monthLabel})</span>
+            <IndianRupee size={15} className="text-slate-400" strokeWidth={1.75} />
+          </div>
+          <div className="mt-3 flex items-baseline gap-2">
+            <span className="font-mono text-[26px] leading-none font-semibold text-slate-900 tabular-nums truncate">
+              ₹{Math.round(monthFinancials.revenue).toLocaleString('en-IN')}
+            </span>
+          </div>
+          <p className="mt-3 text-xs text-slate-500 font-mono tabular-nums">
+            {monthFinancials.count} invoices · GST ₹{Math.round(monthFinancials.gst).toLocaleString('en-IN')}
+          </p>
+        </div>
+      </section>
+
+      {/* Interactive Live Room Rack / Floor Board */}
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-3 flex-wrap">
+              <h2 className="text-base font-semibold text-slate-900">Room Rack</h2>
+              <button
+                onClick={() => onNavigate('tape_chart')}
+                className="text-xs font-medium text-primary hover:underline inline-flex items-center gap-1"
+              >
+                Open Tape Chart
+                <ArrowRight size={12} />
+              </button>
+            </div>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Live occupancy status by floor · click any available room to reserve
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            {/* Date selector */}
+            <div className="flex items-center gap-2 h-9 px-3 bg-slate-50 border border-slate-200 rounded-lg">
+              <CalendarDays size={14} className="text-slate-400 shrink-0" />
+              <input
+                type="date"
+                value={rackDate}
+                onChange={(e) => setRackDate(e.target.value)}
+                className="bg-transparent text-xs font-mono font-medium text-slate-800 outline-none tabular-nums"
+                aria-label="Room rack date"
+              />
+            </div>
+
+            {/* Floor selector */}
+            {floors.length > 1 && (
+              <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                <button
+                  onClick={() => setSelectedFloor('all')}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    selectedFloor === 'all'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  All Floors
+                </button>
+                {floors.map((fl) => (
+                  <button
+                    key={fl}
+                    onClick={() => setSelectedFloor(fl)}
+                    className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                      selectedFloor === fl
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {fl === 'G' ? 'Ground' : `Floor ${fl}`}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Status filter */}
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+              {([
+                { id: 'all', label: `All (${totalRooms})` },
+                { id: 'available', label: `Vacant (${availableRoomsCount})` },
+                { id: 'occupied', label: `Occupied (${occupiedRoomsCount})` },
+                { id: 'departing', label: `Check-out (${departuresList.length})` },
+              ] as const).map((tab) => (
+                <button
+                  key={tab.id}
+                  onClick={() => setRackFilter(tab.id)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    rackFilter === tab.id
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="p-6">
+          {sortedRooms.length === 0 ? (
+            <div className="py-10 text-center">
+              <p className="text-sm font-medium text-slate-700">No rooms match this filter</p>
+              <p className="text-xs text-slate-500 mt-1">
+                {totalRooms === 0
+                  ? 'Add rooms under Room Inventory to populate your live rack.'
+                  : 'Try switching floors or selecting All statuses.'}
+              </p>
+              {totalRooms === 0 && (
+                <button
+                  onClick={() => onNavigate('inventory')}
+                  className="mt-4 px-4 py-2 rounded-lg bg-primary text-white text-xs font-medium hover:bg-primary-hover transition-colors"
+                >
+                  Go to Room Inventory
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
+              {sortedRooms.map((room) => {
+                const roomNum = String(room.room_number);
+                const stay = activeStaysMap.get(roomNum);
+                const isDeparting = departuresRoomSet.has(roomNum);
+                const isOccupied = Boolean(stay);
+
+                const shortType = room.type
+                  .replace('Double Bed Room (Balcony)', 'Double Balcony')
+                  .replace('Double Bed Room', 'Double Room')
+                  .replace('Four Bed Deluxe Room', 'Four Bed Deluxe')
+                  .replace('Four Bed Standard Room', 'Four Bed Std');
+
+                return (
+                  <button
+                    key={room.id}
+                    onClick={() => {
+                      if (stay) {
+                        onInspectGuestBooking(stay.guest_name);
+                      } else {
+                        onQuickBookRoom(roomNum, rackDate);
+                      }
+                    }}
+                    className={`group text-left p-3.5 rounded-lg border transition-all duration-150 flex flex-col justify-between min-h-[104px] ${
+                      isOccupied
+                        ? 'bg-slate-50 border-slate-300 hover:border-slate-400'
+                        : isDeparting
+                          ? 'bg-amber-50/50 border-amber-300 hover:border-amber-400'
+                          : 'bg-white border-slate-200 hover:border-primary hover:bg-primary-light/40'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="font-mono text-base font-semibold text-slate-900 tabular-nums">
+                        {roomNum}
+                      </span>
+                      <span
+                        className={`text-[11px] font-medium ${
+                          isOccupied
+                            ? 'text-slate-700'
+                            : isDeparting
+                              ? 'text-amber-700'
+                              : 'text-emerald-700'
+                        }`}
+                      >
+                        {isOccupied ? 'Occupied' : isDeparting ? 'Due out' : 'Vacant'}
+                      </span>
+                    </div>
+
+                    <div className="mt-3 min-w-0">
+                      {stay ? (
+                        <>
+                          <p className="text-xs font-semibold text-slate-800 truncate">
+                            {stay.guest_name}
+                          </p>
+                          <p className="text-[11px] text-slate-500 font-mono tabular-nums mt-0.5 truncate">
+                            Out {formatDate(stay.check_out)}
+                          </p>
+                        </>
+                      ) : (
+                        <>
+                          <p className="text-xs text-slate-500 truncate">{shortType}</p>
+                          <p className="text-[11px] font-mono font-medium text-slate-700 tabular-nums mt-0.5">
+                            ₹{Number(room.price || 0).toLocaleString('en-IN')}/night
+                          </p>
+                        </>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Lower Split: Today's Arrivals & Departures + Recent Invoices */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-stretch">
+        {/* Arrivals & Departures Manifest */}
+        <section className="xl:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col">
+          <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">Arrivals & Departures</h2>
+              <p className="text-xs text-slate-500 mt-0.5">Scheduled guest movement for {formatDate(rackDate)}</p>
+            </div>
+            <button
+              onClick={() => onNavigate('bookings')}
+              className="text-xs font-medium text-primary hover:underline inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+            >
+              View all reservations
+              <ArrowRight size={13} />
+            </button>
+          </div>
+
+          <div className="overflow-x-auto flex-1">
+            {inHouseMovements.length === 0 ? (
+              <div className="px-6 py-12 text-center">
+                <p className="text-sm font-medium text-slate-700">No arrivals or departures on {formatDate(rackDate)}</p>
+                <p className="text-xs text-slate-500 mt-1">Select another date on the Room Rack to inspect scheduled stays.</p>
+              </div>
+            ) : (
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-medium text-slate-500">
+                    <th className="px-6 py-2.5">Movement</th>
+                    <th className="px-4 py-2.5">Guest</th>
+                    <th className="px-4 py-2.5">Room</th>
+                    <th className="px-4 py-2.5">Stay</th>
+                    <th className="px-6 py-2.5 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {inHouseMovements.slice(0, 8).map(({ type, booking }) => (
+                    <tr key={`${type}-${booking.id}`} className="hover:bg-slate-50/70 transition-colors">
+                      <td className="px-6 py-3 whitespace-nowrap">
+                        <span
+                          className={`text-xs font-medium ${
+                            type === 'Arrival' ? 'text-emerald-700' : 'text-amber-700'
+                          }`}
+                        >
+                          {type}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3">
+                        <p className="font-medium text-slate-900 truncate max-w-[180px]">{booking.guest_name}</p>
+                        <p className="text-xs text-slate-500 font-mono tabular-nums">{booking.guest_phone}</p>
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <span className="font-mono font-medium text-slate-900 tabular-nums">
+                          {booking.room_number}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap text-xs text-slate-600 font-mono tabular-nums">
+                        {formatDate(booking.check_in)} – {formatDate(booking.check_out)}
+                      </td>
+                      <td className="px-6 py-3 text-right whitespace-nowrap">
+                        <button
+                          onClick={() => onInspectGuestBooking(booking.guest_name)}
+                          className="text-xs font-medium text-primary hover:underline"
+                        >
+                          Open
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </section>
+
+        {/* Recent Invoices */}
+        <section className="xl:col-span-5 bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col">
+          <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">Recent Invoices</h2>
+              <p className="text-xs text-slate-500 mt-0.5">Latest issued guest folios</p>
+            </div>
+            <button
+              onClick={() => onNavigate('all_bills')}
+              className="text-xs font-medium text-primary hover:underline inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+            >
+              All invoices
+              <ArrowRight size={13} />
+            </button>
+          </div>
+
+          <div className="divide-y divide-slate-100 flex-1">
+            {recentBills.length === 0 ? (
+              <div className="px-6 py-12 text-center">
+                <p className="text-sm font-medium text-slate-700">No invoices issued yet</p>
+                <p className="text-xs text-slate-500 mt-1">Generate a guest bill from Billing Desk or Manual Bill.</p>
+              </div>
+            ) : (
+              recentBills.map((bill) => (
+                <div
+                  key={bill.id}
+                  className="px-6 py-3.5 flex items-center justify-between gap-4 hover:bg-slate-50/70 transition-colors"
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-slate-900 truncate">{bill.guest_name}</p>
+                    <p className="text-xs text-slate-500 font-mono tabular-nums mt-0.5 truncate">
+                      {bill.invoice_id} · {bill.bill_type}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-3 shrink-0">
+                    <span className="font-mono text-sm font-semibold text-slate-900 tabular-nums">
+                      ₹{Number(bill.total_amount || 0).toLocaleString('en-IN')}
+                    </span>
+                    <button
+                      onClick={() => onDownloadBill(bill)}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-primary hover:bg-slate-100 transition-colors"
+                      title={`Download ${bill.invoice_id}`}
+                    >
+                      <Download size={15} />
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+};

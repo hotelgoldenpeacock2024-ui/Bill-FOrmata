@@ -59,8 +59,9 @@ function getSupabase() {
 }
 
 export const app = express();
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+app.set("trust proxy", 1);
+app.use(express.json({ limit: "4mb" }));
+app.use(express.urlencoded({ extended: true, limit: "4mb" }));
 
 const OperationType = {
   CREATE: 'create',
@@ -171,7 +172,9 @@ apiRouter.get("/health", async (req, res) => {
     supabaseUrlMasked: supabaseUrl ? `${supabaseUrl.substring(0, 12)}...${supabaseUrl.substring(supabaseUrl.length - 5)}` : 'not configured',
     supabaseConnection: connectionTest,
     env: process.env.NODE_ENV || 'development',
-    isNetlify: !!process.env.NETLIFY
+    isNetlify: !!process.env.NETLIFY,
+    isVercel: !!process.env.VERCEL,
+    isServerless: !!(process.env.VERCEL || process.env.NETLIFY)
   });
 });
 
@@ -836,6 +839,44 @@ apiRouter.post("/bills", async (req, res) => {
     res.json({ success: true, data: data[0] });
   } catch (error: any) {
     const errInfo = handleFirestoreError(error, OperationType.CREATE, "bills");
+    res.status(500).json({ error: JSON.stringify(errInfo) });
+  }
+});
+
+apiRouter.put("/bills/:id", async (req, res) => {
+  const { id } = req.params;
+  const numericId = Number(id);
+  if (!Number.isInteger(numericId) || numericId <= 0) {
+    return res.status(400).json({ error: "Invalid invoice ID." });
+  }
+  const billData = { ...req.body };
+  delete billData.id;
+
+  try {
+    const supabase = getSupabase();
+    const { data, error } = await supabase
+      .from("bills")
+      .update(billData)
+      .eq("id", numericId)
+      .select();
+
+    if (error) throw error;
+    if (!data || data.length === 0) {
+      return res.status(404).json({ error: "Invoice not found." });
+    }
+
+    if (billData.booking_id) {
+      await supabase
+        .from("bookings")
+        .update({ is_billed: true })
+        .eq("booking_id", billData.booking_id);
+    }
+
+    broadcast({ type: "BILLS_UPDATED" });
+    broadcast({ type: "BOOKING_UPDATED" });
+    res.json({ success: true, data: data[0] });
+  } catch (error: any) {
+    const errInfo = handleFirestoreError(error, OperationType.WRITE, `bills/${id}`);
     res.status(500).json({ error: JSON.stringify(errInfo) });
   }
 });

@@ -1,5 +1,5 @@
 import serverless from "serverless-http";
-import { app } from "../../app.ts";
+import { app } from "../../api/_app.ts";
 
 export const handler = async (event: any, context: any) => {
   console.log("Netlify Function Request:", event.path);

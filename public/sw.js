@@ -1,8 +1,16 @@
-self.addEventListener('install', (e) => {
-  console.log('[Service Worker] Install');
+self.addEventListener('install', () => {
+  self.skipWaiting();
 });
 
-self.addEventListener('fetch', (e) => {
-  // Simple pass-through for now
-  e.respondWith(fetch(e.request));
+self.addEventListener('activate', (event) => {
+  event.waitUntil(self.clients.claim());
+});
+
+self.addEventListener('fetch', (event) => {
+  const url = new URL(event.request.url);
+  // Never intercept API or non-GET requests
+  if (event.request.method !== 'GET' || url.pathname.startsWith('/api/')) {
+    return;
+  }
+  event.respondWith(fetch(event.request));
 });
