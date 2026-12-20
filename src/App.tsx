@@ -3221,7 +3221,7 @@ Thank you for choosing ${hotelSettings.hotel_name}!
   };
 
   const handleLogout = () => {
-    apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+    apiFetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
     setApiAuthToken(null);
     authTokenRef.current = null;
     setAuthToken(null);

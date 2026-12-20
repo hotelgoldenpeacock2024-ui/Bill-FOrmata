@@ -152,8 +152,104 @@ const STAFF_ROLES: { id: StaffRole; label: string; description: string; envKey: 
 
 const VALID_ROLE_SET = new Set<string>(STAFF_ROLES.map(r => r.id));
 const STAFF_AUTH_KEY = 'pms_staff_auth';
-const SESSION_SECRET = process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+const SESSION_SECRET_KEY = 'pms_session_secret';
+const SESSION_COOKIE_NAME = 'pms_session';
+const ENV_SESSION_SECRET = process.env.SESSION_SECRET?.trim() || '';
+let cachedSessionSecret: string | null = ENV_SESSION_SECRET || null;
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+
+async function getSessionSecret(): Promise<string> {
+  if (cachedSessionSecret) return cachedSessionSecret;
+  try {
+    const supabase = getSupabase();
+    const { data } = await supabase
+      .from('settings')
+      .select('value')
+      .eq('key', SESSION_SECRET_KEY)
+      .maybeSingle();
+    if (data?.value && data.value.length >= 32) {
+      cachedSessionSecret = data.value;
+      return data.value;
+    }
+
+    const generated = crypto.randomBytes(32).toString('hex');
+    // Use insert (not upsert) so concurrent cold starts never overwrite each other
+    const { error: insertErr } = await supabase
+      .from('settings')
+      .insert([{ key: SESSION_SECRET_KEY, value: generated }]);
+
+    if (!insertErr) {
+      cachedSessionSecret = generated;
+      return generated;
+    }
+
+    // Another instance inserted first — read the winning secret
+    const { data: retryData } = await supabase
+      .from('settings')
+      .select('value')
+      .eq('key', SESSION_SECRET_KEY)
+      .maybeSingle();
+    if (retryData?.value && retryData.value.length >= 32) {
+      cachedSessionSecret = retryData.value;
+      return retryData.value;
+    }
+    cachedSessionSecret = generated;
+    return generated;
+  } catch {
+    // Fallback only if DB is momentarily unreachable
+    if (!cachedSessionSecret) {
+      cachedSessionSecret = crypto.randomBytes(32).toString('hex');
+    }
+    return cachedSessionSecret;
+  }
+}
+
+function isSecureRequest(req: express.Request): boolean {
+  const proto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  return req.secure || proto === 'https' || process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+}
+
+function setSessionCookie(req: express.Request, res: express.Response, token: string) {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`,
+  ];
+  if (isSecureRequest(req)) parts.push('Secure');
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(req: express.Request, res: express.Response) {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    'Max-Age=0',
+  ];
+  if (isSecureRequest(req)) parts.push('Secure');
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function extractSessionCookie(req: express.Request): string | undefined {
+  const cookieHeader = req.headers.cookie || '';
+  if (!cookieHeader) return undefined;
+  for (const piece of cookieHeader.split(';')) {
+    const idx = piece.indexOf('=');
+    if (idx === -1) continue;
+    const name = piece.slice(0, idx).trim();
+    if (name === SESSION_COOKIE_NAME) {
+      try {
+        return decodeURIComponent(piece.slice(idx + 1).trim());
+      } catch {
+        return piece.slice(idx + 1).trim();
+      }
+    }
+  }
+  return undefined;
+}
 
 interface StoredCredential {
   hash: string;
@@ -210,18 +306,20 @@ function verifyEnvPassword(password: string, envValue: string): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
-function signSessionToken(role: StaffRole): string {
+async function signSessionToken(role: StaffRole): Promise<string> {
+  const secret = await getSessionSecret();
   const payload = Buffer.from(JSON.stringify({ role, exp: Date.now() + SESSION_TTL_MS })).toString('base64url');
-  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
   return `${payload}.${sig}`;
 }
 
-function verifySessionToken(token?: string): { role: StaffRole; label: string } | null {
+async function verifySessionToken(token?: string): Promise<{ role: StaffRole; label: string } | null> {
   if (!token || typeof token !== 'string') return null;
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [payload, sig] = parts;
-  const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  const secret = await getSessionSecret();
+  const expectedSig = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
   const sigBuf = Buffer.from(sig);
   const expBuf = Buffer.from(expectedSig);
   if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) return null;
@@ -317,7 +415,8 @@ apiRouter.post("/auth/setup", async (req, res) => {
     }
 
     await saveStoredCredentials(nextCreds);
-    const token = signSessionToken('GENERAL_MANAGER');
+    const token = await signSessionToken('GENERAL_MANAGER');
+    setSessionCookie(req, res, token);
     res.json({
       success: true,
       token,
@@ -362,25 +461,33 @@ apiRouter.post("/auth/login", async (req, res) => {
 
     clearFailedLogin(limitKey);
     const meta = STAFF_ROLES.find(r => r.id === typedRole)!;
-    const token = signSessionToken(typedRole);
+    const token = await signSessionToken(typedRole);
+    setSessionCookie(req, res, token);
     res.json({ success: true, token, user: { role: meta.id, label: meta.label } });
   } catch (err: any) {
     res.status(500).json({ error: err.message || "Sign-in failed" });
   }
 });
 
-apiRouter.get("/auth/me", (req, res) => {
-  const user = verifySessionToken(extractBearerToken(req));
+apiRouter.get("/auth/me", async (req, res) => {
+  const bearer = extractBearerToken(req);
+  const cookieToken = extractSessionCookie(req);
+  const tokenToVerify = bearer || cookieToken;
+  const user = await verifySessionToken(tokenToVerify);
   if (!user) return res.status(401).json({ error: "Session expired or invalid" });
-  res.json({ user });
+  // Issue fresh Bearer token when resuming from HttpOnly cookie so API calls stay CSRF-safe
+  const responseToken = bearer || (await signSessionToken(user.role));
+  if (!bearer) setSessionCookie(req, res, responseToken);
+  res.json({ user, token: responseToken });
 });
 
-apiRouter.post("/auth/logout", (_req, res) => {
+apiRouter.post("/auth/logout", (req, res) => {
+  clearSessionCookie(req, res);
   res.json({ success: true });
 });
 
 apiRouter.put("/auth/passwords", async (req, res) => {
-  const user = verifySessionToken(extractBearerToken(req));
+  const user = await verifySessionToken(extractBearerToken(req));
   if (!user) return res.status(401).json({ error: "Authentication required" });
   if (user.role !== 'GENERAL_MANAGER' && user.role !== 'MANAGER') {
     return res.status(403).json({ error: "Only General Manager or Manager can update staff passwords." });
@@ -428,7 +535,7 @@ const PROTECTED_API_PREFIXES = [
 ];
 
 // Enforce authentication & role permissions on protected PMS routes
-apiRouter.use((req, res, next) => {
+apiRouter.use(async (req, res, next) => {
   const p = req.path;
   // Only guard known protected API paths (so static assets / SPA routes pass through cleanly)
   const isProtected = PROTECTED_API_PREFIXES.some(
@@ -438,7 +545,7 @@ apiRouter.use((req, res, next) => {
     return next();
   }
 
-  const user = verifySessionToken(extractBearerToken(req));
+  const user = await verifySessionToken(extractBearerToken(req));
   if (!user) {
     return res.status(401).json({ error: "Please sign in with your staff role password." });
   }
@@ -557,7 +664,7 @@ apiRouter.get("/settings", async (req, res) => {
     const staffUser = (req as any).staffUser;
     const hkAllowedKeys = new Set(['hotel_name', 'logo_url', 'theme', 'pms_hk_status']);
     const settingsObj = (data || []).reduce((acc: any, curr: any) => {
-      if (curr.key === STAFF_AUTH_KEY) return acc; // Never expose credential hashes
+      if (curr.key === STAFF_AUTH_KEY || curr.key === SESSION_SECRET_KEY) return acc; // Never expose credential hashes or session secret
       if (staffUser?.role === 'HOUSE_KEEPING' && !hkAllowedKeys.has(curr.key)) return acc;
       acc[curr.key] = curr.value;
       return acc;
@@ -574,7 +681,7 @@ apiRouter.post("/settings", async (req, res) => {
   try {
     const supabase = getSupabase();
     const updates = Object.entries(settings)
-      .filter(([key]) => key !== STAFF_AUTH_KEY) // Prevent overwriting auth hashes via settings
+      .filter(([key]) => key !== STAFF_AUTH_KEY && key !== SESSION_SECRET_KEY) // Prevent overwriting auth hashes or session secret via settings
       .map(([key, value]) => ({
         key,
         value: String(value)

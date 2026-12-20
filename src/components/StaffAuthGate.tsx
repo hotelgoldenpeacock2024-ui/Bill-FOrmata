@@ -48,6 +48,20 @@ export const StaffAuthGate: React.FC<StaffAuthGateProps> = ({
     setLoadingStatus(true);
     setError(null);
     try {
+      // Attempt seamless session resume via HttpOnly cookie (keeps APK signed in across reloads)
+      try {
+        const meRes = await fetch('/api/auth/me', { credentials: 'same-origin' });
+        if (meRes.ok) {
+          const meData = await meRes.json();
+          if (meData?.user && meData?.token) {
+            onAuthenticated(meData.user, meData.token);
+            return;
+          }
+        }
+      } catch {
+        // Proceed to normal login status check
+      }
+
       const res = await fetch('/api/auth/status');
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Could not verify staff access status.');
@@ -74,6 +88,7 @@ export const StaffAuthGate: React.FC<StaffAuthGateProps> = ({
     try {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ role: selectedRole, password }),
       });
@@ -101,6 +116,7 @@ export const StaffAuthGate: React.FC<StaffAuthGateProps> = ({
     try {
       const res = await fetch('/api/auth/setup', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ passwords: setupPasswords }),
       });

@@ -44,13 +44,14 @@ export async function apiFetch(
     sameOriginApiPath = null;
   }
 
+  const requestToken = currentAuthToken;
   let finalInit = init;
-  if (currentAuthToken && sameOriginApiPath && !PUBLIC_API_PATHS.has(sameOriginApiPath)) {
+  if (requestToken && sameOriginApiPath && !PUBLIC_API_PATHS.has(sameOriginApiPath)) {
     const headers = new Headers(
       init?.headers || (input instanceof Request ? input.headers : undefined)
     );
     if (!headers.has('Authorization')) {
-      headers.set('Authorization', `Bearer ${currentAuthToken}`);
+      headers.set('Authorization', `Bearer ${requestToken}`);
     }
     finalInit = { ...(init || {}), headers };
   }
@@ -62,7 +63,8 @@ export async function apiFetch(
     sameOriginApiPath &&
     !PUBLIC_API_PATHS.has(sameOriginApiPath) &&
     sameOriginApiPath !== '/api/auth/logout' &&
-    currentAuthToken
+    requestToken &&
+    currentAuthToken === requestToken
   ) {
     currentAuthToken = null;
     unauthorizedHandler?.();
