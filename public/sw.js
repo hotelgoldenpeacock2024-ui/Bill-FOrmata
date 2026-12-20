@@ -8,8 +8,12 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
-  // Never intercept API or non-GET requests
-  if (event.request.method !== 'GET' || url.pathname.startsWith('/api/')) {
+  // Never intercept cross-origin, API, or non-GET requests (no stale data caching)
+  if (
+    event.request.method !== 'GET' ||
+    url.origin !== self.location.origin ||
+    url.pathname.startsWith('/api/')
+  ) {
     return;
   }
   event.respondWith(fetch(event.request));

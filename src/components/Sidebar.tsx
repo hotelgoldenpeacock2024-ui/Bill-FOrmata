@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { ActiveView } from './types';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface SidebarProps {
   activeView: ActiveView;
@@ -167,8 +168,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
         ))}
       </nav>
 
-      {/* Bottom Property Footer (Real connection telemetry + date) */}
+      {/* Bottom Property Footer (Install prompt when eligible + connection status + date) */}
       <div className="px-5 py-4 border-t border-white/[0.08] shrink-0">
+        <PWAInstallButton />
         <div className="flex items-center justify-between text-xs text-slate-400">
           <span className="inline-flex items-center gap-2 font-medium">
             <span
