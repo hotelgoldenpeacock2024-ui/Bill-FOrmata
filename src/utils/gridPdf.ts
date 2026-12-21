@@ -9,7 +9,6 @@ export type GridRoomStatus =
   | 'plus_2_day_bs'
   | 'plus_3_day'
   | 'plus_4_day_bs'
-  | 'check_out'
   | 'turnover'
   | 'placeholder';
 
@@ -75,7 +74,6 @@ export interface DailyGridSummary {
   plus2DayBs: number;
   plus3Day: number;
   plus4DayBs: number;
-  checkOuts: number;
   turnovers: number;
   vacant: number;
   occupancyPct: number;
@@ -203,20 +201,7 @@ export const GRID_STATUS_META: Record<GridRoomStatus, StatusStyleMeta> = {
     textRgb: [127, 29, 29],
     isBedsheetChange: true,
   },
-  check_out: {
-    label: 'Check-Out Today',
-    shortLabel: 'CHECK-OUT',
-    headerHex: '#ea580c',
-    bgHex: '#fff7ed',
-    accentHex: '#ffedd5',
-    borderHex: '#fdba74',
-    textHex: '#7c2d12',
-    headerRgb: [234, 88, 12],
-    bgRgb: [255, 247, 237],
-    accentRgb: [255, 237, 213],
-    borderRgb: [253, 186, 116],
-    textRgb: [124, 45, 18],
-  },
+
   turnover: {
     label: 'Turnover (Out + In)',
     shortLabel: 'OUT + IN',
@@ -467,8 +452,8 @@ export function buildDailyRoomGrid(
       status = stage.status;
       stay = makeSnapshot(staying);
     } else if (departing) {
-      status = 'check_out';
-      stay = makeSnapshot(departing);
+      status = room ? 'vacant' : 'placeholder';
+      stay = null;
     } else {
       status = room ? 'vacant' : 'placeholder';
     }
@@ -602,9 +587,7 @@ export function buildDailyRoomGrid(
         occupied += 1;
         bedsheetCount += 1;
         break;
-      case 'check_out':
-        checkOuts += 1;
-        break;
+
       case 'turnover':
         turnovers += 1;
         occupied += 1;
@@ -633,7 +616,7 @@ export function buildDailyRoomGrid(
       plus2DayBs,
       plus3Day,
       plus4DayBs,
-      checkOuts,
+
       turnovers,
       vacant,
       occupancyPct,
@@ -789,14 +772,7 @@ function drawKpiStrip(
       valColor: [127, 29, 29],
       accent: [220, 38, 38],
     },
-    {
-      label: 'CHECK-OUT',
-      value: String(summary.checkOuts),
-      bg: [255, 247, 237],
-      border: [253, 186, 116],
-      valColor: [154, 52, 18],
-      accent: [234, 88, 12],
-    },
+
   ];
 
   const gap = 1.8;
@@ -1028,7 +1004,7 @@ function drawLegendAndFooter(
     { label: '+2D BS Change (Yellow)', headerRgb: GRID_STATUS_META.plus_2_day_bs.headerRgb },
     { label: '+3D Stay (Red)', headerRgb: GRID_STATUS_META.plus_3_day.headerRgb },
     { label: '+4D BS Change (Red)', headerRgb: GRID_STATUS_META.plus_4_day_bs.headerRgb },
-    { label: 'Check-Out (Orange)', headerRgb: GRID_STATUS_META.check_out.headerRgb },
+
   ];
 
   let cursorX = marginX + 3.0;

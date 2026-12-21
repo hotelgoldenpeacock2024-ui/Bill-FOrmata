@@ -128,14 +128,12 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
         const floorDigit = num.length >= 3 ? num[0] : 'G';
         if (selectedFloor !== 'all' && floorDigit !== selectedFloor) return false;
         const isOccupied = activeStaysMap.has(num);
-        const isDeparting = departuresRoomSet.has(num);
         if (rackFilter === 'available') return !isOccupied;
         if (rackFilter === 'occupied') return isOccupied;
-        if (rackFilter === 'departing') return isDeparting;
         return true;
       })
       .sort((a, b) => String(a.room_number).localeCompare(String(b.room_number), undefined, { numeric: true }));
-  }, [rooms, selectedFloor, rackFilter, activeStaysMap, departuresRoomSet]);
+  }, [rooms, selectedFloor, rackFilter, activeStaysMap]);
 
   const recentBills = useMemo(() => {
     return [...bills]
@@ -399,7 +397,6 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                 { id: 'all', label: `All (${totalRooms})` },
                 { id: 'available', label: `Vacant (${availableRoomsCount})` },
                 { id: 'occupied', label: `Occupied (${occupiedRoomsCount})` },
-                { id: 'departing', label: `Check-out (${departuresList.length})` },
               ] as const).map((tab) => (
                 <button
                   key={tab.id}
@@ -481,10 +478,6 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                     statusBadge = '+4D BS (Red)';
                     badgeClass = 'bg-red-700 text-white font-bold';
                   }
-                } else if (isDeparting) {
-                  cardBg = 'bg-orange-50 border-orange-300 text-orange-950 hover:border-orange-400';
-                  statusBadge = 'Check-Out (Orange)';
-                  badgeClass = 'bg-orange-500 text-white font-bold';
                 }
 
                 return (
@@ -576,10 +569,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                 <span className="w-3 h-2.5 rounded-xs bg-red-700" />
                 +4D Bedsheet Change (Red)
               </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-3 h-2.5 rounded-xs bg-orange-500" />
-                Check-Out (Orange)
-              </span>
+
             </div>
           </div>
         </div>

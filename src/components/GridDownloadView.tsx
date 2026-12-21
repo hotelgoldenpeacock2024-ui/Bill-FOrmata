@@ -170,7 +170,6 @@ export const GridDownloadView: React.FC<GridDownloadViewProps> = ({
     { label: '+2D BS Change (Yellow)', value: String(activeGrid.summary.plus2DayBs), accent: 'border-l-amber-500 bg-amber-50 text-amber-900' },
     { label: '+3D Stay (Red)', value: String(activeGrid.summary.plus3Day), accent: 'border-l-red-500 bg-red-50 text-red-900' },
     { label: '+4D BS Change (Red)', value: String(activeGrid.summary.plus4DayBs), accent: 'border-l-red-700 bg-red-50 text-red-900' },
-    { label: 'Check-Out (Orange)', value: String(activeGrid.summary.checkOuts), accent: 'border-l-orange-500 bg-orange-50 text-orange-900' },
   ];
 
   return (
@@ -650,10 +649,7 @@ export const GridDownloadView: React.FC<GridDownloadViewProps> = ({
                 <span className="w-3 h-2.5 rounded-xs bg-red-700" />
                 +4D Bedsheet Change (Red)
               </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-3 h-2.5 rounded-xs bg-orange-500" />
-                Check-Out (Orange)
-              </span>
+
             </div>
             {activeGrid.summary.bedsheetCount > 0 && (
               <span className="text-amber-800 font-bold">

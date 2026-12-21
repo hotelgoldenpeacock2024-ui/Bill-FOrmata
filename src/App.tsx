@@ -1895,7 +1895,6 @@ export default function App() {
       const price = lastBookingDetails.bookedPrices[r.id] || r.price;
       return [
         (idx + 1).toString(),
-        r.room_number || 'N/A',
         r.type,
         nights.toString(),
         `Rs. ${price}`,
@@ -1905,7 +1904,7 @@ export default function App() {
 
     autoTable(doc, {
       startY: (doc as any).lastAutoTable.finalY + 15,
-      head: [['S.No.', 'Room No', 'Type', 'Days', 'Price', 'Total']],
+      head: [['S.No.', 'Type', 'Days', 'Price', 'Total']],
       body: roomRows,
       headStyles: { fillColor: primaryColor }
     });
@@ -4473,11 +4472,11 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                       <div className="pt-6 border-t border-white/10 space-y-4 print:border-gray-200">
                         <p className="text-[10px] font-bold uppercase tracking-widest opacity-60">Reserved Rooms</p>
                         <div className="grid gap-3">
-                          {lastBookedRooms.map(room => (
+                          {lastBookedRooms.map((room, idx) => (
                             <div key={room.id} className="flex items-center justify-between bg-white/5 p-3 rounded-xl border border-white/5 print:bg-white print:border-gray-100">
                               <div className="flex items-center gap-3">
                                 <div className="w-8 h-8 rounded-lg bg-white/10 flex items-center justify-center font-bold text-xs print:bg-gray-100">
-                                  {room.room_number}
+                                  {idx + 1}
                                 </div>
                                 <div>
                                   <p className="text-sm font-bold">{room.type}</p>
