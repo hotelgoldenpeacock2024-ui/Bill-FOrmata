@@ -1,84 +1,110 @@
 import React, { useEffect, useState } from 'react';
-import { Lock, Eye, EyeOff, ShieldCheck, Briefcase, ConciergeBell, Sparkles, Hotel } from 'lucide-react';
+import {
+  Lock,
+  Eye,
+  EyeOff,
+  Crown,
+  ConciergeBell,
+  Sparkles,
+  Hotel,
+  ArrowRight,
+  Loader2,
+} from 'lucide-react';
 import { StaffRole, StaffRoleInfo, StaffUser } from './types';
 
 interface StaffAuthGateProps {
   hotelName: string;
   logoUrl?: string;
+  skipAutoResume?: boolean;
   onAuthenticated: (user: StaffUser, token: string) => void;
 }
 
 const ROLE_ICONS: Record<StaffRole, React.ComponentType<{ size?: number; className?: string }>> = {
-  GENERAL_MANAGER: ShieldCheck,
-  MANAGER: Briefcase,
-  FRONT_OFFICE: ConciergeBell,
+  MANAGING_DIRECTOR: Crown,
+  FRONT_OFFICE_MANAGER: ConciergeBell,
   HOUSE_KEEPING: Sparkles,
 };
 
 const DEFAULT_ROLES: StaffRoleInfo[] = [
-  { id: 'GENERAL_MANAGER', label: 'General Manager', description: 'Full access, reports, settings, and staff passwords', hasPassword: false },
-  { id: 'MANAGER', label: 'Manager', description: 'Operations, billing, reports, and team passwords', hasPassword: false },
-  { id: 'FRONT_OFFICE', label: 'Front Office', description: 'Reservations, guests, tape chart, and billing desk', hasPassword: false },
-  { id: 'HOUSE_KEEPING', label: 'House Keeping', description: 'Check-out, room service, and Day 3 bed sheet change lists', hasPassword: false },
+  {
+    id: 'MANAGING_DIRECTOR',
+    label: 'Managing Director',
+    description: 'Full access, finance, reports, settings, and all passwords',
+    hasPassword: true,
+  },
+  {
+    id: 'FRONT_OFFICE_MANAGER',
+    label: 'Front Office & Manager',
+    description: 'Bookings, billing, tape chart, inventory, and operations',
+    hasPassword: true,
+  },
+  {
+    id: 'HOUSE_KEEPING',
+    label: 'Housekeeping',
+    description: 'Check-out, room service, and Day 3 bed sheet change lists',
+    hasPassword: true,
+  },
 ];
 
 export const StaffAuthGate: React.FC<StaffAuthGateProps> = ({
   hotelName,
   logoUrl,
+  skipAutoResume = false,
   onAuthenticated,
 }) => {
-  const [loadingStatus, setLoadingStatus] = useState(true);
   const [initialized, setInitialized] = useState(true);
+  const [checkingSession, setCheckingSession] = useState(!skipAutoResume);
   const [roles, setRoles] = useState<StaffRoleInfo[]>(DEFAULT_ROLES);
-  const [selectedRole, setSelectedRole] = useState<StaffRole>('GENERAL_MANAGER');
+  const [selectedRole, setSelectedRole] = useState<StaffRole>('MANAGING_DIRECTOR');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // First-run setup fields
   const [setupPasswords, setSetupPasswords] = useState<Record<StaffRole, string>>({
-    GENERAL_MANAGER: '',
-    MANAGER: '',
-    FRONT_OFFICE: '',
+    MANAGING_DIRECTOR: '',
+    FRONT_OFFICE_MANAGER: '',
     HOUSE_KEEPING: '',
   });
 
-  const loadStatus = async () => {
-    setLoadingStatus(true);
-    setError(null);
-    try {
-      // Attempt seamless session resume via HttpOnly cookie (keeps APK signed in across reloads)
-      try {
-        const meRes = await fetch('/api/auth/me', { credentials: 'same-origin' });
-        if (meRes.ok) {
-          const meData = await meRes.json();
-          if (meData?.user && meData?.token) {
-            onAuthenticated(meData.user, meData.token);
-            return;
-          }
-        }
-      } catch {
-        // Proceed to normal login status check
-      }
-
-      const res = await fetch('/api/auth/status');
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not verify staff access status.');
-      setInitialized(Boolean(data.initialized));
-      if (Array.isArray(data.roles) && data.roles.length > 0) {
-        setRoles(data.roles);
-      }
-    } catch (err: any) {
-      setError(err.message || 'Unable to connect to authentication server.');
-    } finally {
-      setLoadingStatus(false);
-    }
-  };
-
   useEffect(() => {
-    loadStatus();
-  }, []);
+    let cancelled = false;
+
+    const init = async () => {
+      // Run session resume (unless user just signed out) and status check in parallel for instant load
+      const statusPromise = fetch('/api/auth/status')
+        .then((res) => res.json().then((data) => ({ ok: res.ok, data })))
+        .catch(() => null);
+
+      const mePromise = !skipAutoResume
+        ? fetch('/api/auth/me', { credentials: 'same-origin' })
+            .then((res) => (res.ok ? res.json() : null))
+            .catch(() => null)
+        : Promise.resolve(null);
+
+      const meData = await mePromise;
+      if (cancelled) return;
+      if (meData?.user && meData?.token) {
+        onAuthenticated(meData.user, meData.token);
+        return;
+      }
+      setCheckingSession(false);
+
+      const statusRes = await statusPromise;
+      if (cancelled) return;
+      if (statusRes?.ok && statusRes.data) {
+        setInitialized(Boolean(statusRes.data.initialized));
+        if (Array.isArray(statusRes.data.roles) && statusRes.data.roles.length > 0) {
+          setRoles(statusRes.data.roles);
+        }
+      }
+    };
+
+    init();
+    return () => {
+      cancelled = true;
+    };
+  }, [skipAutoResume]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -94,7 +120,7 @@ export const StaffAuthGate: React.FC<StaffAuthGateProps> = ({
       });
       const data = await res.json();
       if (!res.ok || !data.token) {
-        throw new Error(data.error || 'Invalid credentials.');
+        throw new Error(data.error || 'Incorrect password.');
       }
       setPassword('');
       onAuthenticated(data.user, data.token);
@@ -107,8 +133,8 @@ export const StaffAuthGate: React.FC<StaffAuthGateProps> = ({
 
   const handleSetup = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (setupPasswords.GENERAL_MANAGER.trim().length < 4) {
-      setError('Please enter at least 4 characters for the General Manager password.');
+    if (setupPasswords.MANAGING_DIRECTOR.trim().length < 4) {
+      setError('Please enter at least 4 characters for the Managing Director password.');
       return;
     }
     setSubmitting(true);
@@ -132,70 +158,88 @@ export const StaffAuthGate: React.FC<StaffAuthGateProps> = ({
     }
   };
 
+  const activeRoleInfo = roles.find((r) => r.id === selectedRole) || roles[0];
+
   return (
-    <div className="min-h-screen bg-[#121821] flex items-center justify-center p-4 sm:p-6">
-      <div className="w-full max-w-2xl bg-white rounded-2xl shadow-2xl overflow-hidden border border-white/10">
-        {/* Top Property Header */}
-        <div className="bg-[#18202c] px-6 sm:px-8 py-6 text-white flex items-center gap-4 border-b border-white/10">
-          <div className="w-12 h-12 rounded-xl bg-[#b48a3e]/20 border border-[#b48a3e]/40 flex items-center justify-center text-[#e0c182] overflow-hidden shrink-0">
-            {logoUrl ? (
-              <img src={logoUrl} alt={hotelName} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
-            ) : (
-              <Hotel size={22} />
-            )}
+    <div className="min-h-screen bg-[#0f151e] relative flex items-center justify-center p-4 sm:p-6 overflow-hidden">
+      {/* Subtle luxury radial lighting */}
+      <div
+        className="pointer-events-none absolute -top-40 -right-40 w-96 h-96 rounded-full bg-[#b48a3e]/12 blur-3xl"
+        aria-hidden="true"
+      />
+      <div
+        className="pointer-events-none absolute -bottom-40 -left-40 w-96 h-96 rounded-full bg-emerald-600/10 blur-3xl"
+        aria-hidden="true"
+      />
+
+      <div className="relative w-full max-w-xl bg-white rounded-2xl shadow-2xl overflow-hidden border border-white/10">
+        {/* Property Header */}
+        <div className="bg-gradient-to-br from-[#161f2b] to-[#0f151e] px-6 sm:px-8 py-6 text-white flex items-center justify-between gap-4 border-b border-[#b48a3e]/25">
+          <div className="flex items-center gap-4 min-w-0">
+            <div className="w-12 h-12 rounded-xl bg-[#b48a3e]/15 border border-[#b48a3e]/40 flex items-center justify-center text-[#e0c182] overflow-hidden shrink-0">
+              {logoUrl ? (
+                <img
+                  src={logoUrl}
+                  alt={hotelName}
+                  className="w-full h-full object-cover"
+                  referrerPolicy="no-referrer"
+                />
+              ) : (
+                <Hotel size={22} />
+              )}
+            </div>
+            <div className="min-w-0">
+              <h1 className="font-serif text-2xl sm:text-3xl font-semibold tracking-tight text-white truncate">
+                {hotelName || 'Golden Peacock'}
+              </h1>
+              <p className="text-xs text-slate-300/80 mt-0.5 flex items-center gap-1.5">
+                <Lock size={12} className="text-[#e0c182]" />
+                {initialized ? 'Hotel Management System' : 'First-Time Password Setup'}
+              </p>
+            </div>
           </div>
-          <div className="min-w-0">
-            <h1 className="font-serif text-2xl sm:text-3xl font-semibold tracking-tight text-white truncate">
-              {hotelName || 'Golden Peacock'}
-            </h1>
-            <p className="text-xs text-slate-400 mt-0.5 flex items-center gap-1.5">
-              <Lock size={12} className="text-[#e0c182]" />
-              {initialized ? 'Password-Protected Staff Access' : 'First-Time Staff Password Setup'}
-            </p>
-          </div>
+          {checkingSession && (
+            <Loader2 size={18} className="animate-spin text-[#e0c182] shrink-0" />
+          )}
         </div>
 
         <div className="p-6 sm:p-8">
-          {loadingStatus ? (
-            <div className="py-12 text-center text-sm text-slate-500">
-              Checking property access...
-            </div>
-          ) : !initialized ? (
+          {!initialized ? (
             <form onSubmit={handleSetup} className="space-y-5">
-              <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs leading-relaxed">
-                Welcome! Set a password for <strong>General Manager</strong> (required) to lock your property system. You can also set passwords for the other three roles now or update them anytime in <strong>Settings</strong>.
+              <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs leading-relaxed">
+                Set a password for <strong>Managing Director</strong> (required) to lock your property system. You can set the other two passwords now or anytime in <strong>Settings</strong>.
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-3.5">
                 {roles.map((r) => {
-                  const Icon = ROLE_ICONS[r.id];
-                  const isGM = r.id === 'GENERAL_MANAGER';
+                  const Icon = ROLE_ICONS[r.id] || Lock;
+                  const isMD = r.id === 'MANAGING_DIRECTOR';
                   return (
-                    <div key={r.id} className="space-y-1.5">
+                    <div key={r.id} className="space-y-1">
                       <label className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
                         <Icon size={14} className="text-primary" />
                         {r.label}
-                        {isGM && <span className="text-rose-500">*</span>}
+                        {isMD && <span className="text-rose-500">*</span>}
                       </label>
                       <input
                         type="password"
-                        required={isGM}
+                        required={isMD}
                         minLength={4}
-                        placeholder={isGM ? 'Min 4 characters (required)' : 'Optional (set now or later)'}
+                        placeholder={isMD ? 'Min 4 characters (required)' : 'Optional (set now or later)'}
                         value={setupPasswords[r.id]}
                         onChange={(e) =>
                           setSetupPasswords((prev) => ({ ...prev, [r.id]: e.target.value }))
                         }
-                        className="w-full h-11 px-3.5 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:border-primary outline-none text-sm"
+                        className="w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-primary outline-none text-sm"
                       />
-                      <p className="text-[11px] text-slate-500 leading-snug">{r.description}</p>
+                      <p className="text-[11px] text-slate-500">{r.description}</p>
                     </div>
                   );
                 })}
               </div>
 
               {error && (
-                <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
                   {error}
                 </div>
               )}
@@ -203,18 +247,19 @@ export const StaffAuthGate: React.FC<StaffAuthGateProps> = ({
               <button
                 type="submit"
                 disabled={submitting}
-                className="w-full h-12 rounded-xl bg-primary hover:bg-primary-hover text-white font-semibold text-sm transition-colors disabled:opacity-50"
+                className="w-full h-12 rounded-xl bg-primary hover:bg-primary-hover text-white font-semibold text-sm transition-colors disabled:opacity-50 inline-flex items-center justify-center gap-2"
               >
-                {submitting ? 'Saving passwords...' : 'Save Passwords & Enter PMS'}
+                {submitting ? 'Saving...' : 'Save Passwords & Enter'}
+                {!submitting && <ArrowRight size={16} />}
               </button>
             </form>
           ) : (
-            <form onSubmit={handleLogin} className="space-y-6">
+            <form onSubmit={handleLogin} className="space-y-5">
               <div>
-                <p className="text-xs font-semibold text-slate-600 mb-3">Select Staff Role</p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <p className="text-xs font-semibold text-slate-500 mb-3">Choose your account</p>
+                <div className="space-y-2.5">
                   {roles.map((r) => {
-                    const Icon = ROLE_ICONS[r.id];
+                    const Icon = ROLE_ICONS[r.id] || Lock;
                     const active = selectedRole === r.id;
                     return (
                       <button
@@ -224,22 +269,36 @@ export const StaffAuthGate: React.FC<StaffAuthGateProps> = ({
                           setSelectedRole(r.id);
                           setError(null);
                         }}
-                        className={`p-4 rounded-xl border text-left transition-all ${
+                        className={`w-full p-3.5 sm:p-4 rounded-xl border text-left transition-all flex items-center gap-3.5 ${
                           active
-                            ? 'border-primary bg-primary/5 ring-1 ring-primary/30'
-                            : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
+                            ? 'border-primary bg-primary/[0.04] ring-1 ring-primary/30 shadow-xs'
+                            : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/70'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="flex items-center gap-2 font-semibold text-sm text-slate-900">
-                            <Icon size={16} className={active ? 'text-primary' : 'text-slate-400'} />
-                            {r.label}
-                          </span>
-                          {!r.hasPassword && (
-                            <span className="text-[10px] font-medium text-amber-700">Not set</span>
-                          )}
+                        <span
+                          className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+                            active
+                              ? 'bg-primary text-white'
+                              : 'bg-slate-100 text-slate-500'
+                          }`}
+                        >
+                          <Icon size={18} />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-sm text-slate-900 truncate">
+                              {r.label}
+                            </span>
+                            {!r.hasPassword && (
+                              <span className="text-[10px] font-medium text-amber-700 shrink-0">
+                                Not set
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-500 mt-0.5 leading-snug">
+                            {r.description}
+                          </p>
                         </div>
-                        <p className="text-[11px] text-slate-500 mt-1.5 leading-snug">{r.description}</p>
                       </button>
                     );
                   })}
@@ -248,13 +307,13 @@ export const StaffAuthGate: React.FC<StaffAuthGateProps> = ({
 
               <div className="space-y-1.5">
                 <label className="block text-xs font-semibold text-slate-700">
-                  {roles.find((r) => r.id === selectedRole)?.label} Password
+                  {activeRoleInfo?.label} Password
                 </label>
                 <div className="relative">
                   <input
                     type={showPassword ? 'text' : 'password'}
                     required
-                    autoFocus
+                    autoComplete="current-password"
                     placeholder="Enter password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
@@ -272,7 +331,7 @@ export const StaffAuthGate: React.FC<StaffAuthGateProps> = ({
               </div>
 
               {error && (
-                <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
                   {error}
                 </div>
               )}
@@ -280,10 +339,19 @@ export const StaffAuthGate: React.FC<StaffAuthGateProps> = ({
               <button
                 type="submit"
                 disabled={submitting || !password}
-                className="w-full h-12 rounded-xl bg-primary hover:bg-primary-hover text-white font-semibold text-sm transition-colors disabled:opacity-50 flex items-center justify-center gap-2"
+                className="w-full h-12 rounded-xl bg-primary hover:bg-primary-hover text-white font-semibold text-sm transition-colors disabled:opacity-50 flex items-center justify-center gap-2 shadow-sm"
               >
-                <Lock size={15} />
-                {submitting ? 'Verifying...' : `Sign in as ${roles.find((r) => r.id === selectedRole)?.label}`}
+                {submitting ? (
+                  <>
+                    <Loader2 size={16} className="animate-spin" />
+                    Signing in...
+                  </>
+                ) : (
+                  <>
+                    <Lock size={15} />
+                    Sign in as {activeRoleInfo?.label}
+                  </>
+                )}
               </button>
             </form>
           )}

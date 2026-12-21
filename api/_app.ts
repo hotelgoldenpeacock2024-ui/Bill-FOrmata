@@ -140,15 +140,46 @@ export const setBroadcast = (fn: (data: any) => void) => {
   broadcast = fn;
 };
 
-// ---- Staff Role Authentication & RBAC ----
-type StaffRole = 'GENERAL_MANAGER' | 'MANAGER' | 'FRONT_OFFICE' | 'HOUSE_KEEPING';
+// ---- Staff Role Authentication & RBAC (3 Roles with Legacy Migration) ----
+type StaffRole = 'MANAGING_DIRECTOR' | 'FRONT_OFFICE_MANAGER' | 'HOUSE_KEEPING';
 
-const STAFF_ROLES: { id: StaffRole; label: string; description: string; envKey: string }[] = [
-  { id: 'GENERAL_MANAGER', label: 'General Manager', description: 'Full property, billing, reports, settings, and staff access', envKey: 'GENERAL_MANAGER_PASSWORD' },
-  { id: 'MANAGER', label: 'Manager', description: 'Operations, billing, reports, settings, and front desk team passwords', envKey: 'MANAGER_PASSWORD' },
-  { id: 'FRONT_OFFICE', label: 'Front Office', description: 'Reservations, guests, tape chart, and billing desk', envKey: 'FRONT_OFFICE_PASSWORD' },
-  { id: 'HOUSE_KEEPING', label: 'House Keeping', description: 'Check-out, room service, and Day 3 bed sheet change lists', envKey: 'HOUSE_KEEPING_PASSWORD' },
+const STAFF_ROLES: {
+  id: StaffRole;
+  label: string;
+  description: string;
+  envKeys: string[];
+  legacyKeys: string[];
+}[] = [
+  {
+    id: 'MANAGING_DIRECTOR',
+    label: 'Managing Director',
+    description: 'Full access, finance, reports, settings, and all passwords',
+    envKeys: ['MANAGING_DIRECTOR_PASSWORD', 'GENERAL_MANAGER_PASSWORD'],
+    legacyKeys: ['GENERAL_MANAGER'],
+  },
+  {
+    id: 'FRONT_OFFICE_MANAGER',
+    label: 'Front Office & Manager',
+    description: 'Bookings, billing, tape chart, inventory, and operations',
+    envKeys: ['FRONT_OFFICE_MANAGER_PASSWORD', 'MANAGER_PASSWORD', 'FRONT_OFFICE_PASSWORD'],
+    legacyKeys: ['MANAGER', 'FRONT_OFFICE'],
+  },
+  {
+    id: 'HOUSE_KEEPING',
+    label: 'Housekeeping',
+    description: 'Check-out, room service, and Day 3 bed sheet change lists',
+    envKeys: ['HOUSE_KEEPING_PASSWORD'],
+    legacyKeys: [],
+  },
 ];
+
+function normalizeRole(raw: string): StaffRole | null {
+  const val = String(raw || '').trim().toUpperCase();
+  if (val === 'MANAGING_DIRECTOR' || val === 'GENERAL_MANAGER') return 'MANAGING_DIRECTOR';
+  if (val === 'FRONT_OFFICE_MANAGER' || val === 'MANAGER' || val === 'FRONT_OFFICE') return 'FRONT_OFFICE_MANAGER';
+  if (val === 'HOUSE_KEEPING') return 'HOUSE_KEEPING';
+  return null;
+}
 
 const VALID_ROLE_SET = new Set<string>(STAFF_ROLES.map(r => r.id));
 const STAFF_AUTH_KEY = 'pms_staff_auth';
@@ -257,7 +288,10 @@ interface StoredCredential {
   updated_at: string;
 }
 
-type StoredCredentialsMap = Partial<Record<StaffRole, StoredCredential>>;
+type StoredCredentialsMap = Record<string, StoredCredential | undefined>;
+
+let cachedCredentials: { value: StoredCredentialsMap; expiresAt: number } | null = null;
+const CREDENTIALS_CACHE_TTL_MS = 60 * 1000;
 
 const failedLoginAttempts = new Map<string, { count: number; resetAt: number }>();
 
@@ -325,10 +359,11 @@ async function verifySessionToken(token?: string): Promise<{ role: StaffRole; la
   if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) return null;
   try {
     const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
-    if (!parsed?.role || !VALID_ROLE_SET.has(parsed.role) || typeof parsed.exp !== 'number' || Date.now() > parsed.exp) {
+    const normalized = normalizeRole(parsed?.role);
+    if (!normalized || typeof parsed.exp !== 'number' || Date.now() > parsed.exp) {
       return null;
     }
-    const meta = STAFF_ROLES.find(r => r.id === parsed.role)!;
+    const meta = STAFF_ROLES.find(r => r.id === normalized)!;
     return { role: meta.id, label: meta.label };
   } catch {
     return null;
@@ -341,13 +376,18 @@ function extractBearerToken(req: express.Request): string | undefined {
   return undefined;
 }
 
-async function getStoredCredentials(): Promise<StoredCredentialsMap> {
+async function getStoredCredentials(forceRefresh = false): Promise<StoredCredentialsMap> {
+  if (!forceRefresh && cachedCredentials && Date.now() < cachedCredentials.expiresAt) {
+    return cachedCredentials.value;
+  }
   const supabase = getSupabase();
   const { data, error } = await supabase.from('settings').select('value').eq('key', STAFF_AUTH_KEY).maybeSingle();
   if (error || !data?.value) return {};
   try {
     const parsed = JSON.parse(data.value);
-    return parsed && typeof parsed === 'object' ? parsed : {};
+    const map: StoredCredentialsMap = parsed && typeof parsed === 'object' ? parsed : {};
+    cachedCredentials = { value: map, expiresAt: Date.now() + CREDENTIALS_CACHE_TTL_MS };
+    return map;
   } catch {
     return {};
   }
@@ -360,19 +400,37 @@ async function saveStoredCredentials(creds: StoredCredentialsMap): Promise<void>
     { onConflict: 'key' }
   );
   if (error) throw error;
+  cachedCredentials = { value: creds, expiresAt: Date.now() + CREDENTIALS_CACHE_TTL_MS };
 }
 
 function getEnvPasswordForRole(role: StaffRole): string {
   const meta = STAFF_ROLES.find(r => r.id === role);
   if (!meta) return '';
-  return (process.env[meta.envKey] || '').trim();
+  for (const key of meta.envKeys) {
+    const v = (process.env[key] || '').trim();
+    if (v) return v;
+  }
+  return '';
+}
+
+function getStoredCredentialForRole(creds: StoredCredentialsMap, role: StaffRole): StoredCredential | undefined {
+  if (creds[role]?.hash) return creds[role];
+  const meta = STAFF_ROLES.find(r => r.id === role);
+  if (!meta) return undefined;
+  for (const legacy of meta.legacyKeys) {
+    if (creds[legacy]?.hash) return creds[legacy];
+  }
+  return undefined;
 }
 
 function isAuthInitialized(creds: StoredCredentialsMap): boolean {
-  return Boolean(getEnvPasswordForRole('GENERAL_MANAGER') || creds.GENERAL_MANAGER?.hash);
+  return Boolean(
+    getEnvPasswordForRole('MANAGING_DIRECTOR') ||
+    getStoredCredentialForRole(creds, 'MANAGING_DIRECTOR')?.hash
+  );
 }
 
-apiRouter.get("/auth/status", async (req, res) => {
+apiRouter.get("/auth/status", async (_req, res) => {
   try {
     const creds = await getStoredCredentials();
     const initialized = isAuthInitialized(creds);
@@ -380,7 +438,7 @@ apiRouter.get("/auth/status", async (req, res) => {
       id: r.id,
       label: r.label,
       description: r.description,
-      hasPassword: Boolean(getEnvPasswordForRole(r.id) || creds[r.id]?.hash),
+      hasPassword: Boolean(getEnvPasswordForRole(r.id) || getStoredCredentialForRole(creds, r.id)?.hash),
       managedByEnv: Boolean(getEnvPasswordForRole(r.id)),
     }));
     res.json({ initialized, roles });
@@ -391,14 +449,18 @@ apiRouter.get("/auth/status", async (req, res) => {
 
 apiRouter.post("/auth/setup", async (req, res) => {
   try {
-    const creds = await getStoredCredentials();
+    const creds = await getStoredCredentials(true);
     if (isAuthInitialized(creds)) {
       return res.status(403).json({ error: "Staff access is already initialized. Please sign in." });
     }
     const passwords = req.body?.passwords || {};
-    const gmPwd = typeof passwords.GENERAL_MANAGER === 'string' ? passwords.GENERAL_MANAGER.trim() : '';
-    if (gmPwd.length < 4) {
-      return res.status(400).json({ error: "General Manager password must be at least 4 characters." });
+    const mdPwd = typeof passwords.MANAGING_DIRECTOR === 'string'
+      ? passwords.MANAGING_DIRECTOR.trim()
+      : typeof passwords.GENERAL_MANAGER === 'string'
+      ? passwords.GENERAL_MANAGER.trim()
+      : '';
+    if (mdPwd.length < 4) {
+      return res.status(400).json({ error: "Managing Director password must be at least 4 characters." });
     }
 
     const now = new Date().toISOString();
@@ -415,12 +477,12 @@ apiRouter.post("/auth/setup", async (req, res) => {
     }
 
     await saveStoredCredentials(nextCreds);
-    const token = await signSessionToken('GENERAL_MANAGER');
+    const token = await signSessionToken('MANAGING_DIRECTOR');
     setSessionCookie(req, res, token);
     res.json({
       success: true,
       token,
-      user: { role: 'GENERAL_MANAGER', label: 'General Manager' },
+      user: { role: 'MANAGING_DIRECTOR', label: 'Managing Director' },
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message || "Failed to complete staff setup" });
@@ -428,13 +490,12 @@ apiRouter.post("/auth/setup", async (req, res) => {
 });
 
 apiRouter.post("/auth/login", async (req, res) => {
-  const role = String(req.body?.role || '').trim();
+  const typedRole = normalizeRole(req.body?.role);
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
-  if (!VALID_ROLE_SET.has(role) || !password) {
+  if (!typedRole || !password) {
     return res.status(400).json({ error: "Please select a role and enter the password." });
   }
 
-  const typedRole = role as StaffRole;
   const limitKey = `${req.ip || 'unknown'}:${typedRole}`;
   if (!checkLoginRateLimit(limitKey)) {
     return res.status(429).json({ error: "Too many failed attempts. Please wait 5 minutes and try again." });
@@ -447,9 +508,9 @@ apiRouter.post("/auth/login", async (req, res) => {
       ok = verifyEnvPassword(password, envPwd);
     } else {
       const creds = await getStoredCredentials();
-      const stored = creds[typedRole];
+      const stored = getStoredCredentialForRole(creds, typedRole);
       if (!stored) {
-        return res.status(403).json({ error: "Password not configured for this role yet. Ask the General Manager to set it in Settings." });
+        return res.status(403).json({ error: "Password not configured for this role yet. Ask the Managing Director to set it in Settings." });
       }
       ok = verifyPasswordHash(password, stored);
     }
@@ -475,7 +536,6 @@ apiRouter.get("/auth/me", async (req, res) => {
   const tokenToVerify = bearer || cookieToken;
   const user = await verifySessionToken(tokenToVerify);
   if (!user) return res.status(401).json({ error: "Session expired or invalid" });
-  // Issue fresh Bearer token when resuming from HttpOnly cookie so API calls stay CSRF-safe
   const responseToken = bearer || (await signSessionToken(user.role));
   if (!bearer) setSessionCookie(req, res, responseToken);
   res.json({ user, token: responseToken });
@@ -483,34 +543,34 @@ apiRouter.get("/auth/me", async (req, res) => {
 
 apiRouter.post("/auth/logout", (req, res) => {
   clearSessionCookie(req, res);
+  res.setHeader('Cache-Control', 'no-store');
   res.json({ success: true });
 });
 
 apiRouter.put("/auth/passwords", async (req, res) => {
   const user = await verifySessionToken(extractBearerToken(req));
   if (!user) return res.status(401).json({ error: "Authentication required" });
-  if (user.role !== 'GENERAL_MANAGER' && user.role !== 'MANAGER') {
-    return res.status(403).json({ error: "Only General Manager or Manager can update staff passwords." });
+  if (user.role !== 'MANAGING_DIRECTOR' && user.role !== 'FRONT_OFFICE_MANAGER') {
+    return res.status(403).json({ error: "Only Managing Director or Front Office & Manager can update staff passwords." });
   }
 
-  const targetRole = String(req.body?.role || '').trim();
+  const typedTarget = normalizeRole(req.body?.role);
   const newPassword = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
-  if (!VALID_ROLE_SET.has(targetRole)) {
+  if (!typedTarget || !VALID_ROLE_SET.has(typedTarget)) {
     return res.status(400).json({ error: "Invalid staff role." });
   }
   if (newPassword.length < 4) {
     return res.status(400).json({ error: "Password must be at least 4 characters." });
   }
-  const typedTarget = targetRole as StaffRole;
-  if (user.role === 'MANAGER' && (typedTarget === 'GENERAL_MANAGER' || typedTarget === 'MANAGER')) {
-    return res.status(403).json({ error: "Managers can only update Front Office and House Keeping passwords." });
+  if (user.role === 'FRONT_OFFICE_MANAGER' && typedTarget !== 'HOUSE_KEEPING') {
+    return res.status(403).json({ error: "Front Office & Manager can only update the Housekeeping password." });
   }
   if (getEnvPasswordForRole(typedTarget)) {
     return res.status(409).json({ error: "This role password is managed by a server environment variable." });
   }
 
   try {
-    const creds = await getStoredCredentials();
+    const creds = await getStoredCredentials(true);
     const { hash, salt } = hashPassword(newPassword);
     creds[typedTarget] = { hash, salt, updated_at: new Date().toISOString() };
     await saveStoredCredentials(creds);
@@ -521,6 +581,7 @@ apiRouter.put("/auth/passwords", async (req, res) => {
 });
 
 const PROTECTED_API_PREFIXES = [
+  '/bootstrap',
   '/rooms',
   '/settings',
   '/gst-status',
@@ -553,33 +614,31 @@ apiRouter.use(async (req, res, next) => {
 
   // Role-based access rules
   const method = req.method.toUpperCase();
-  const isAdmin = user.role === 'GENERAL_MANAGER' || user.role === 'MANAGER';
+  const isMD = user.role === 'MANAGING_DIRECTOR';
+  const isOps = isMD || user.role === 'FRONT_OFFICE_MANAGER';
 
   if (p === '/settings' && method === 'POST') {
     const keys = Object.keys(req.body || {});
     const onlyFolio = keys.length > 0 && keys.every(k => k === 'pms_folio_ledger');
     const onlyHkStatus = keys.length > 0 && keys.every(k => k === 'pms_hk_status');
-    if (onlyFolio && (isAdmin || user.role === 'FRONT_OFFICE')) return next();
-    if (onlyHkStatus && (isAdmin || user.role === 'HOUSE_KEEPING')) return next();
-    if (!isAdmin) return res.status(403).json({ error: "Only Manager or General Manager can change hotel settings." });
+    if (onlyFolio && isOps) return next();
+    if (onlyHkStatus && (isOps || user.role === 'HOUSE_KEEPING')) return next();
+    if (!isMD) return res.status(403).json({ error: "Only Managing Director can change hotel settings." });
   }
-  if ((p === '/bills' || p.startsWith('/bills/')) && method === 'DELETE' && !isAdmin) {
-    return res.status(403).json({ error: "Only Manager or General Manager can delete invoices." });
+  if ((p === '/bills' || p.startsWith('/bills/')) && method === 'DELETE' && !isMD) {
+    return res.status(403).json({ error: "Only Managing Director can delete invoices." });
   }
-  if (p === '/bookings/retrieve' && !isAdmin) {
-    return res.status(403).json({ error: "Only Manager or General Manager can retrieve deleted bookings." });
+  if (p === '/bookings/retrieve' && !isMD) {
+    return res.status(403).json({ error: "Only Managing Director can retrieve deleted bookings." });
   }
-  if (p === '/rooms' && method === 'POST' && !isAdmin) {
-    return res.status(403).json({ error: "Only Manager or General Manager can add rooms." });
+  if (p === '/rooms' && method === 'POST' && !isMD) {
+    return res.status(403).json({ error: "Only Managing Director can add rooms." });
   }
-  if (p.startsWith('/rooms/') && method === 'DELETE' && !isAdmin) {
-    return res.status(403).json({ error: "Only Manager or General Manager can delete rooms." });
+  if (p.startsWith('/rooms/') && method === 'DELETE' && !isMD) {
+    return res.status(403).json({ error: "Only Managing Director can delete rooms." });
   }
-  if (p.startsWith('/rooms/') && method === 'PATCH' && user.role === 'FRONT_OFFICE') {
-    return res.status(403).json({ error: "Front Office cannot modify room inventory." });
-  }
-  if ((p.startsWith('/whatsapp/') || p.startsWith('/telegram/')) && !isAdmin) {
-    return res.status(403).json({ error: "Only Manager or General Manager can send automated alerts." });
+  if ((p.startsWith('/whatsapp/') || p.startsWith('/telegram/')) && !isOps) {
+    return res.status(403).json({ error: "Only Managing Director or Front Office & Manager can send alerts." });
   }
   if (user.role === 'HOUSE_KEEPING') {
     const isHkStatusPost =
@@ -589,15 +648,97 @@ apiRouter.use(async (req, res, next) => {
       Object.keys(req.body || {}).every(k => k === 'pms_hk_status');
     const allowedHk =
       isHkStatusPost ||
+      (p === '/bootstrap' && method === 'GET') ||
       (p === '/rooms' && method === 'GET') ||
       (p === '/bookings' && method === 'GET') ||
       (p === '/settings' && method === 'GET');
     if (!allowedHk) {
-      return res.status(403).json({ error: "House Keeping access is limited to the daily room list." });
+      return res.status(403).json({ error: "Housekeeping access is limited to the daily room list." });
     }
   }
 
   return next();
+});
+
+// Fast single round-trip bootstrap endpoint for instant app loading on mobile & Vercel
+apiRouter.get("/bootstrap", async (req, res) => {
+  try {
+    const supabase = getSupabase();
+    const staffUser = (req as any).staffUser;
+    const isHK = staffUser?.role === 'HOUSE_KEEPING';
+
+    const [roomsRes, bookingsRes, settingsRes, billsRes] = await Promise.all([
+      supabase.from("rooms").select("*").order("room_number", { ascending: true }),
+      supabase
+        .from("bookings")
+        .select(
+          isHK
+            ? "id, booking_id, room_id, room_number, check_in, check_out, check_in_time, check_out_time, departure_time, status, adults, children, rooms (room_number, type)"
+            : "*, rooms (room_number, type, price)"
+        )
+        .order("id", { ascending: false }),
+      supabase.from("settings").select("*"),
+      isHK
+        ? Promise.resolve({ data: [], error: null })
+        : supabase.from("bills").select("*").order("created_at", { ascending: false }),
+    ]);
+
+    if (roomsRes.error) throw roomsRes.error;
+    if (bookingsRes.error) throw bookingsRes.error;
+    if (settingsRes.error) throw settingsRes.error;
+    if (billsRes.error) throw billsRes.error;
+
+    const hkAllowedKeys = new Set(['hotel_name', 'logo_url', 'theme', 'pms_hk_status']);
+    const settingsObj = (settingsRes.data || []).reduce((acc: any, curr: any) => {
+      if (curr.key === STAFF_AUTH_KEY || curr.key === SESSION_SECRET_KEY) return acc;
+      if (isHK && !hkAllowedKeys.has(curr.key)) return acc;
+      acc[curr.key] = curr.value;
+      return acc;
+    }, {});
+
+    const bookings = (bookingsRes.data || []).map((b: any) => {
+      const roomNumber = b.room_number || (b.rooms ? b.rooms.room_number : 'N/A');
+      const roomType = b.rooms ? b.rooms.type : 'N/A';
+      if (isHK) {
+        return {
+          id: b.id,
+          booking_id: b.booking_id,
+          room_id: b.room_id,
+          room_number: roomNumber,
+          room_type: roomType,
+          check_in: b.check_in,
+          check_out: b.check_out,
+          check_in_time: b.check_in_time || '',
+          check_out_time: b.check_out_time || '',
+          departure_time: b.departure_time || '',
+          status: b.status,
+          adults: b.adults,
+          children: b.children,
+          guest_name: '',
+          guest_email: '',
+          guest_phone: '',
+          plan: '',
+          room_price: 0,
+          advance_payment: 0,
+        };
+      }
+      return {
+        ...b,
+        room_number: roomNumber,
+        room_type: roomType,
+        room_price: b.room_price || (b.rooms ? b.rooms.price : 0),
+      };
+    });
+
+    res.json({
+      rooms: roomsRes.data || [],
+      bookings,
+      settings: settingsObj,
+      bills: isHK ? [] : billsRes.data || [],
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || "Failed to load property data" });
+  }
 });
 
 // Health check with connectivity test

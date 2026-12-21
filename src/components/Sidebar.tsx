@@ -14,6 +14,8 @@ import {
   X,
   LogOut,
   ShieldCheck,
+  Sparkles,
+  LayoutGrid,
 } from 'lucide-react';
 import { ActiveView, ROLE_ALLOWED_VIEWS, StaffUser } from './types';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -60,12 +62,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
     {
       label: currentUser.role === 'HOUSE_KEEPING' ? 'Housekeeping' : 'Operations',
       items: [
-        {
-          id: 'dashboard',
-          label: currentUser.role === 'HOUSE_KEEPING' ? 'Housekeeping List' : 'Overview',
-          icon: LayoutDashboard,
-        },
+        { id: 'dashboard', label: 'Overview', icon: LayoutDashboard },
+        { id: 'housekeeping', label: 'Housekeeping', icon: Sparkles },
         { id: 'tape_chart', label: 'Tape Chart', icon: GanttChartSquare },
+        { id: 'grid_download', label: 'GRID Download', icon: LayoutGrid },
         { id: 'availability', label: 'Availability', icon: CalendarRange },
         { id: 'bookings', label: 'Reservations', icon: CalendarCheck2 },
         { id: 'ai_chatbot', label: 'Quick Desk', icon: MessageSquareText },
@@ -114,7 +114,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* Property Wordmark */}
       <div className="h-[68px] px-5 flex items-center justify-between border-b border-white/[0.08] shrink-0">
         <button
-          onClick={() => handleSelect('dashboard')}
+          onClick={() => handleSelect(allowedViews[0] || 'dashboard')}
           className="flex items-center gap-3 text-left min-w-0 group"
         >
           <div className="w-9 h-9 rounded-lg bg-[#b48a3e]/15 border border-[#b48a3e]/30 flex items-center justify-center text-[#d8b46a] overflow-hidden shrink-0">

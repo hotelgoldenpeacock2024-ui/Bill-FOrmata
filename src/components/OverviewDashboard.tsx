@@ -9,9 +9,16 @@ import {
   LogOut,
   Plus,
   Download,
+  Sparkles,
+  GanttChartSquare,
+  ReceiptText,
+  CalendarCheck2,
+  MessageSquareText,
+  LayoutGrid,
 } from 'lucide-react';
 import { ActiveView, PmsBill, PmsBooking, PmsRoom } from './types';
 import { HOTEL_LOBBY_IMAGE } from './RoomImage';
+import { determineStayStage, GRID_STATUS_META } from '../utils/gridPdf';
 
 interface OverviewDashboardProps {
   hotelName: string;
@@ -295,6 +302,36 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
         </div>
       </section>
 
+      {/* Easy One-Tap Quick Actions */}
+      <section className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
+        {[
+          { label: 'Housekeeping', sub: 'Check-out & Day 3', view: 'housekeeping' as ActiveView, icon: Sparkles, color: 'text-amber-700 bg-amber-50' },
+          { label: 'Tape Chart', sub: 'Room calendar', view: 'tape_chart' as ActiveView, icon: GanttChartSquare, color: 'text-indigo-700 bg-indigo-50' },
+          { label: 'GRID Download', sub: 'A4 30-room PDF', view: 'grid_download' as ActiveView, icon: LayoutGrid, color: 'text-purple-700 bg-purple-50' },
+          { label: 'GST Billing', sub: `${pendingBillingCount} pending`, view: 'billing' as ActiveView, icon: ReceiptText, color: 'text-emerald-700 bg-emerald-50' },
+          { label: 'Reservations', sub: 'All bookings', view: 'bookings' as ActiveView, icon: CalendarCheck2, color: 'text-sky-700 bg-sky-50' },
+          { label: 'Quick Desk', sub: 'Fast booking', view: 'ai_chatbot' as ActiveView, icon: MessageSquareText, color: 'text-rose-700 bg-rose-50' },
+        ].map((action) => {
+          const Icon = action.icon;
+          return (
+            <button
+              key={action.view}
+              type="button"
+              onClick={() => onNavigate(action.view)}
+              className="group bg-white hover:bg-slate-50 border border-slate-200 hover:border-slate-300 rounded-xl px-4 py-3.5 text-left transition-all flex items-center gap-3 shadow-2xs"
+            >
+              <span className={`w-9 h-9 rounded-lg ${action.color} flex items-center justify-center shrink-0 transition-transform group-hover:scale-105`}>
+                <Icon size={17} strokeWidth={1.85} />
+              </span>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-slate-900 truncate">{action.label}</p>
+                <p className="text-[11px] text-slate-500 truncate">{action.sub}</p>
+              </div>
+            </button>
+          );
+        })}
+      </section>
+
       {/* Interactive Live Room Rack / Floor Board */}
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-200 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
@@ -412,6 +449,44 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                   .replace('Four Bed Deluxe Room', 'Four Bed Deluxe')
                   .replace('Four Bed Standard Room', 'Four Bed Std');
 
+                // Determine exact stay stage color
+                let cardBg = 'bg-white border-slate-300 hover:border-slate-400';
+                let headerBg = '#64748b';
+                let statusBadge = 'Available';
+                let badgeClass = 'bg-slate-100 text-slate-700';
+
+                if (stay) {
+                  const stage = determineStayStage(stay.check_in, rackDate, stay.check_out);
+                  const meta = GRID_STATUS_META[stage.status];
+                  headerBg = meta.headerHex;
+
+                  if (stage.status === 'check_in') {
+                    cardBg = 'bg-pink-50 border-pink-300 text-pink-950 hover:border-pink-400';
+                    statusBadge = 'Check-in (Pink)';
+                    badgeClass = 'bg-pink-500 text-white font-bold';
+                  } else if (stage.status === 'plus_1_day') {
+                    cardBg = 'bg-red-50 border-red-300 text-red-950 hover:border-red-400';
+                    statusBadge = '+1D Stay (Red)';
+                    badgeClass = 'bg-red-500 text-white font-bold';
+                  } else if (stage.status === 'plus_2_day_bs') {
+                    cardBg = 'bg-yellow-50 border-yellow-400 text-yellow-950 hover:border-yellow-500 shadow-2xs';
+                    statusBadge = '+2D BS Change (Yellow)';
+                    badgeClass = 'bg-amber-500 text-white font-bold';
+                  } else if (stage.status === 'plus_3_day') {
+                    cardBg = 'bg-red-50 border-red-300 text-red-950 hover:border-red-400';
+                    statusBadge = '+3D Stay (Red)';
+                    badgeClass = 'bg-red-500 text-white font-bold';
+                  } else if (stage.status === 'plus_4_day_bs') {
+                    cardBg = 'bg-red-50 border-red-400 text-red-950 hover:border-red-500 shadow-2xs';
+                    statusBadge = '+4D BS (Red)';
+                    badgeClass = 'bg-red-700 text-white font-bold';
+                  }
+                } else if (isDeparting) {
+                  cardBg = 'bg-orange-50 border-orange-300 text-orange-950 hover:border-orange-400';
+                  statusBadge = 'Check-Out (Orange)';
+                  badgeClass = 'bg-orange-500 text-white font-bold';
+                }
+
                 return (
                   <button
                     key={room.id}
@@ -422,47 +497,49 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                         onQuickBookRoom(roomNum, rackDate);
                       }
                     }}
-                    className={`group text-left p-3.5 rounded-lg border transition-all duration-150 flex flex-col justify-between min-h-[104px] ${
-                      isOccupied
-                        ? 'bg-slate-50 border-slate-300 hover:border-slate-400'
-                        : isDeparting
-                          ? 'bg-amber-50/50 border-amber-300 hover:border-amber-400'
-                          : 'bg-white border-slate-200 hover:border-primary hover:bg-primary-light/40'
-                    }`}
+                    className={`group text-left p-3 rounded-lg border transition-all duration-150 flex flex-col justify-between min-h-[108px] overflow-hidden ${cardBg}`}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="font-mono text-base font-semibold text-slate-900 tabular-nums">
-                        {roomNum}
-                      </span>
-                      <span
-                        className={`text-[11px] font-medium ${
-                          isOccupied
-                            ? 'text-slate-700'
-                            : isDeparting
-                              ? 'text-amber-700'
-                              : 'text-emerald-700'
-                        }`}
-                      >
-                        {isOccupied ? 'Occupied' : isDeparting ? 'Due out' : 'Vacant'}
+                    <div className="flex items-start justify-between gap-1.5 w-full">
+                      <div className="flex items-baseline gap-1.5 min-w-0">
+                        <span className="font-mono text-base font-bold text-slate-900 tabular-nums">
+                          {roomNum}
+                        </span>
+                        <span className="text-[10px] font-medium text-slate-500 truncate uppercase">
+                          {shortType.split(' ')[0]}
+                        </span>
+                      </div>
+                      <span className={`text-[9px] px-1.5 py-0.5 rounded tracking-tight shrink-0 uppercase leading-none ${badgeClass}`}>
+                        {statusBadge}
                       </span>
                     </div>
 
-                    <div className="mt-3 min-w-0">
+                    <div className="mt-2 min-w-0">
                       {stay ? (
                         <>
-                          <p className="text-xs font-semibold text-slate-800 truncate">
+                          <p className="text-xs font-bold text-slate-900 truncate">
                             {stay.guest_name}
                           </p>
-                          <p className="text-[11px] text-slate-500 font-mono tabular-nums mt-0.5 truncate">
-                            Out {formatDate(stay.check_out)}
+                          <p className="text-[10px] text-slate-600 font-mono tabular-nums mt-0.5 truncate">
+                            {stay.check_in} → {stay.check_out}
                           </p>
+                          <div className="flex items-center gap-1 mt-1 text-[9px] text-slate-500">
+                            <span className="px-1 py-0.2 rounded bg-white/70 border border-slate-200">
+                              {room.ac_type || (stay as any).ac_type || 'Non-AC'}
+                            </span>
+                            <span className="px-1 py-0.2 rounded bg-white/70 border border-slate-200">
+                              {room.geyser_type || (stay as any).geyser_type || 'Non Geyser'}
+                            </span>
+                          </div>
                         </>
                       ) : (
                         <>
-                          <p className="text-xs text-slate-500 truncate">{shortType}</p>
-                          <p className="text-[11px] font-mono font-medium text-slate-700 tabular-nums mt-0.5">
-                            ₹{Number(room.price || 0).toLocaleString('en-IN')}/night
-                          </p>
+                          <p className="text-xs text-slate-600 truncate">{shortType}</p>
+                          <div className="flex items-center justify-between gap-1 mt-1 text-[10px] font-mono tabular-nums">
+                            <span className="text-slate-500">{room.ac_type || 'Non-AC'}</span>
+                            <span className="font-semibold text-slate-800">
+                              ₹{Number(room.price || 0).toLocaleString('en-IN')}/n
+                            </span>
+                          </div>
                         </>
                       )}
                     </div>
@@ -471,6 +548,40 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
               })}
             </div>
           )}
+
+          {/* Color Legend for Room Rack */}
+          <div className="mt-5 pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 text-[11px] font-semibold text-slate-700">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3 h-2.5 rounded-xs border border-slate-300 bg-white" />
+                Available (White)
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3 h-2.5 rounded-xs bg-pink-500" />
+                Check-in Day (Pink)
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3 h-2.5 rounded-xs bg-red-500" />
+                +1D Stay (Red)
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3 h-2.5 rounded-xs bg-amber-500" />
+                +2D Bedsheet Change (Yellow)
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3 h-2.5 rounded-xs bg-red-500" />
+                +3D Stay (Red)
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3 h-2.5 rounded-xs bg-red-700" />
+                +4D Bedsheet Change (Red)
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-3 h-2.5 rounded-xs bg-orange-500" />
+                Check-Out (Orange)
+              </span>
+            </div>
+          </div>
         </div>
       </section>
 

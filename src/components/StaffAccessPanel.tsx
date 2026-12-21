@@ -29,8 +29,8 @@ export const StaffAccessPanel: React.FC<StaffAccessPanelProps> = ({ currentUser 
   }, []);
 
   const canEditRole = (role: StaffRole) => {
-    if (currentUser.role === 'GENERAL_MANAGER') return true;
-    if (currentUser.role === 'MANAGER') return role === 'FRONT_OFFICE' || role === 'HOUSE_KEEPING';
+    if (currentUser.role === 'MANAGING_DIRECTOR') return true;
+    if (currentUser.role === 'FRONT_OFFICE_MANAGER') return role === 'HOUSE_KEEPING';
     return false;
   };
 

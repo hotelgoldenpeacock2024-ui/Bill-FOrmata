@@ -8,6 +8,7 @@ interface EditableRoomLine {
   room_type: string;
   room_price: number;
   ac_type?: string;
+  geyser_type?: string;
 }
 
 interface InvoiceEditorModalProps {
@@ -32,12 +33,13 @@ export const InvoiceEditorModal: React.FC<InvoiceEditorModalProps> = ({
           room_type: String(r.room_type || 'Double Bed Room'),
           room_price: Number(r.room_price) || 0,
           ac_type: r.ac_type || 'Non-AC',
+          geyser_type: r.geyser_type || 'Non Geyser',
         }));
       }
     } catch {
       // Fallback below
     }
-    return [{ room_number: '', room_type: 'Double Bed Room', room_price: Number(bill.base_price) || 0, ac_type: 'Non-AC' }];
+    return [{ room_number: '', room_type: 'Double Bed Room', room_price: Number(bill.base_price) || 0, ac_type: 'Non-AC', geyser_type: 'Non Geyser' }];
   }, [bill]);
 
   const [invoiceId, setInvoiceId] = useState(bill.invoice_id || '');
@@ -301,7 +303,7 @@ export const InvoiceEditorModal: React.FC<InvoiceEditorModalProps> = ({
                 onClick={() =>
                   setRooms((prev) => [
                     ...prev,
-                    { room_number: '', room_type: 'Double Bed Room', room_price: 0, ac_type: 'Non-AC' },
+                    { room_number: '', room_type: 'Double Bed Room', room_price: 0, ac_type: 'Non-AC', geyser_type: 'Non Geyser' },
                   ])
                 }
                 className="text-xs font-medium text-primary hover:underline inline-flex items-center gap-1"
@@ -310,50 +312,79 @@ export const InvoiceEditorModal: React.FC<InvoiceEditorModalProps> = ({
               </button>
             </div>
 
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               {rooms.map((r, idx) => {
                 const slab = getGstSlabRate(r.room_price);
                 return (
                   <div
                     key={idx}
-                    className="grid grid-cols-12 gap-2 items-center p-2.5 rounded-lg border border-slate-200 bg-slate-50/70"
+                    className="p-3 rounded-lg border border-slate-200 bg-slate-50/70 space-y-2"
                   >
-                    <input
-                      type="text"
-                      placeholder="Room #"
-                      value={r.room_number}
-                      onChange={(e) => updateRoom(idx, { room_number: e.target.value })}
-                      className="col-span-3 sm:col-span-2 h-9 px-2.5 rounded-md border border-slate-200 bg-white font-mono text-xs outline-none focus:border-primary"
-                    />
-                    <input
-                      type="text"
-                      placeholder="Room Type"
-                      value={r.room_type}
-                      onChange={(e) => updateRoom(idx, { room_type: e.target.value })}
-                      className="col-span-5 sm:col-span-4 h-9 px-2.5 rounded-md border border-slate-200 bg-white text-xs outline-none focus:border-primary"
-                    />
-                    <input
-                      type="number"
-                      min="0"
-                      placeholder="Rate/night"
-                      value={r.room_price}
-                      onChange={(e) => updateRoom(idx, { room_price: parseFloat(e.target.value) || 0 })}
-                      className="col-span-3 sm:col-span-3 h-9 px-2.5 rounded-md border border-slate-200 bg-white font-mono text-xs outline-none focus:border-primary"
-                    />
-                    <div className="col-span-12 sm:col-span-3 flex items-center justify-between sm:justify-end gap-2">
-                      <span className="text-[11px] font-mono text-slate-500 tabular-nums">
-                        {billType === 'GST' ? `${Math.round(slab * 100)}% GST` : 'No GST'}
-                      </span>
-                      {rooms.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => setRooms((prev) => prev.filter((_, i) => i !== idx))}
-                          className="p-1.5 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50"
-                          aria-label="Remove room line"
+                    <div className="grid grid-cols-12 gap-2 items-center">
+                      <input
+                        type="text"
+                        placeholder="Room #"
+                        value={r.room_number}
+                        onChange={(e) => updateRoom(idx, { room_number: e.target.value })}
+                        className="col-span-4 sm:col-span-2 h-9 px-2.5 rounded-md border border-slate-200 bg-white font-mono text-xs outline-none focus:border-primary"
+                      />
+                      <input
+                        type="text"
+                        placeholder="Room Type"
+                        value={r.room_type}
+                        onChange={(e) => updateRoom(idx, { room_type: e.target.value })}
+                        className="col-span-8 sm:col-span-4 h-9 px-2.5 rounded-md border border-slate-200 bg-white text-xs outline-none focus:border-primary"
+                      />
+                      <input
+                        type="number"
+                        min="0"
+                        placeholder="Rate/night"
+                        value={r.room_price}
+                        onChange={(e) => updateRoom(idx, { room_price: parseFloat(e.target.value) || 0 })}
+                        className="col-span-6 sm:col-span-3 h-9 px-2.5 rounded-md border border-slate-200 bg-white font-mono text-xs outline-none focus:border-primary"
+                      />
+                      <div className="col-span-6 sm:col-span-3 flex items-center justify-end gap-2">
+                        <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                          {billType === 'GST' ? `${Math.round(slab * 100)}% GST` : 'No GST'}
+                        </span>
+                        {rooms.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => setRooms((prev) => prev.filter((_, i) => i !== idx))}
+                            className="p-1.5 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                            aria-label="Remove room line"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* AC and Geyser selectors */}
+                    <div className="flex flex-wrap items-center gap-3 pt-1 border-t border-slate-200/60 text-xs">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[11px] font-semibold text-slate-500">AC:</span>
+                        <select
+                          value={r.ac_type || 'Non-AC'}
+                          onChange={(e) => updateRoom(idx, { ac_type: e.target.value })}
+                          className="h-7 px-2 rounded border border-slate-200 bg-white text-xs font-medium outline-none focus:border-primary"
                         >
-                          <Trash2 size={14} />
-                        </button>
-                      )}
+                          <option value="AC">AC</option>
+                          <option value="Non-AC">Non-AC</option>
+                        </select>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[11px] font-semibold text-slate-500">Geyser:</span>
+                        <select
+                          value={r.geyser_type || 'Non Geyser'}
+                          onChange={(e) => updateRoom(idx, { geyser_type: e.target.value })}
+                          className="h-7 px-2 rounded border border-slate-200 bg-white text-xs font-medium outline-none focus:border-primary"
+                        >
+                          <option value="Geyser">Geyser</option>
+                          <option value="Non Geyser">Non Geyser</option>
+                        </select>
+                      </div>
                     </div>
                   </div>
                 );

@@ -49,7 +49,8 @@ import {
   FolderArchive,
   Menu,
   Pencil,
-  Wallet
+  Wallet,
+  LogOut
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import jsPDF from 'jspdf';
@@ -62,6 +63,7 @@ import { Sidebar } from './components/Sidebar';
 import { OverviewDashboard } from './components/OverviewDashboard';
 import { RoomImage } from './components/RoomImage';
 import { TapeChart } from './components/TapeChart';
+import { GridDownloadView } from './components/GridDownloadView';
 import { StayFolioDrawer } from './components/StayFolioDrawer';
 import { InvoiceEditorModal } from './components/InvoiceEditorModal';
 import { MobileBottomNav } from './components/MobileBottomNav';
@@ -131,6 +133,7 @@ interface Room {
   plan: string;
   description: string;
   ac_type?: string;
+  geyser_type?: string;
   image_url?: string;
   is_available?: boolean;
 }
@@ -154,6 +157,8 @@ interface Booking {
   room_number: string;
   room_type: string;
   room_price: number;
+  ac_type?: string;
+  geyser_type?: string;
   dsda_charge?: number;
   advance_payment: number;
   guest_gst?: string;
@@ -206,6 +211,7 @@ export default function App() {
   const [adults, setAdults] = useState(1);
   const [children, setChildren] = useState(0);
   const [roomAcTypes, setRoomAcTypes] = useState<Record<number, 'AC' | 'Non-AC'>>({});
+  const [roomGeyserTypes, setRoomGeyserTypes] = useState<Record<number, 'Geyser' | 'Non Geyser'>>({});
   const [result, setResult] = useState<AvailabilityResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [bookingSuccess, setBookingSuccess] = useState(false);
@@ -228,6 +234,8 @@ export default function App() {
   const [billingTab, setBillingTab] = useState<'gst' | 'normal'>('gst');
   const [currentUser, setCurrentUser] = useState<StaffUser | null>(null);
   const [authToken, setAuthToken] = useState<string | null>(null);
+  const [justLoggedOut, setJustLoggedOut] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
   const authTokenRef = React.useRef<string | null>(null);
   authTokenRef.current = authToken;
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -724,7 +732,7 @@ export default function App() {
     company_name: '',
     company_address: '',
     show_company: false,
-    rooms: [{ room_number: '', room_type: '', room_price: 0 }],
+    rooms: [{ room_number: '', room_type: '', room_price: 0, ac_type: 'Non-AC' as 'AC' | 'Non-AC', geyser_type: 'Non Geyser' as 'Geyser' | 'Non Geyser' }],
     check_in: getLocalDateString(),
     check_out: getLocalDateString(new Date(Date.now() + 86400000)),
     bill_date: getLocalDateString()
@@ -839,8 +847,8 @@ export default function App() {
   useEffect(() => {
     if (!currentUser) return;
     const allowed = ROLE_ALLOWED_VIEWS[currentUser.role] || [];
-    if (!allowed.includes(activeView)) {
-      setActiveView('dashboard');
+    if (allowed.length > 0 && !allowed.includes(activeView)) {
+      setActiveView(allowed[0]);
     }
   }, [currentUser, activeView]);
 
@@ -1080,6 +1088,8 @@ export default function App() {
           room_number: b.room_number,
           room_type: b.room_type,
           room_price: b.room_price,
+          ac_type: (b as any).ac_type || roomAcTypes[b.room_id] || (b as any).rooms?.ac_type || 'Non-AC',
+          geyser_type: (b as any).geyser_type || roomGeyserTypes[b.room_id] || (b as any).rooms?.geyser_type || 'Non Geyser',
           company_name: b.company_name,
           company_address: b.company_address
         }))),
@@ -1130,6 +1140,8 @@ export default function App() {
       room_number: r.room_number,
       room_type: r.room_type,
       room_price: r.room_price,
+      ac_type: r.ac_type || 'Non-AC',
+      geyser_type: r.geyser_type || 'Non Geyser',
       company_name: r.company_name || '',
       company_address: r.company_address || ''
     }));
@@ -1241,19 +1253,95 @@ export default function App() {
     }
   };
 
+  const deriveGuestsFromBookings = (bookingsList: Booking[]) => {
+    const guestMap = new Map<string, any>();
+    bookingsList.forEach((b) => {
+      if (!b.guest_name) return;
+      const existing = guestMap.get(b.guest_name) || {
+        booking_count: 0,
+        last_stay: b.check_in,
+        guest_phone: b.guest_phone,
+        guest_email: b.guest_email,
+      };
+      guestMap.set(b.guest_name, {
+        guest_name: b.guest_name,
+        booking_count: existing.booking_count + 1,
+        last_stay: b.check_in > existing.last_stay ? b.check_in : existing.last_stay,
+        guest_phone: b.check_in >= existing.last_stay ? b.guest_phone : existing.guest_phone,
+        guest_email: b.check_in >= existing.last_stay ? b.guest_email : existing.guest_email,
+      });
+    });
+    return Array.from(guestMap.values()).sort((a, b) =>
+      String(b.last_stay || '').localeCompare(String(a.last_stay || ''))
+    );
+  };
+
+  const applySettingsData = (data: any) => {
+    if (!data || typeof data !== 'object') return;
+    setHotelSettings((prev) => ({ ...prev, ...data }));
+    if (data.wa_phone) setWaPhone(data.wa_phone);
+    if (data.wa_provider) setWaProvider(data.wa_provider);
+    if (data.wa_twilio_sid) setWaTwilioSid(data.wa_twilio_sid);
+    if (data.wa_twilio_token) setWaTwilioToken(data.wa_twilio_token);
+    if (data.wa_twilio_number) setWaTwilioNumber(data.wa_twilio_number);
+    if (data.wa_meta_phone_id) setWaMetaPhoneId(data.wa_meta_phone_id);
+    if (data.wa_meta_token) setWaMetaToken(data.wa_meta_token);
+    if (data.tg_token) setTgToken(data.tg_token);
+    if (data.tg_chat_id) setTgChatId(data.tg_chat_id);
+    if (data.tg_forward_to_wa) setTgForwardToWa(data.tg_forward_to_wa === 'true');
+    if (data.pms_folio_ledger) {
+      try {
+        const parsedLedger = JSON.parse(data.pms_folio_ledger);
+        if (parsedLedger && typeof parsedLedger === 'object') {
+          setFolioLedger(parsedLedger);
+        }
+      } catch {
+        console.warn('Could not parse pms_folio_ledger JSON.');
+      }
+    }
+    if (data.pms_hk_status) {
+      try {
+        const parsedHk = JSON.parse(data.pms_hk_status);
+        if (parsedHk && typeof parsedHk === 'object') {
+          setHkStatus(parsedHk);
+        }
+      } catch {
+        console.warn('Could not parse pms_hk_status JSON.');
+      }
+    }
+  };
+
+  const fetchBootstrap = async () => {
+    try {
+      const data = await safeFetchJson('/api/bootstrap');
+      if (!data || data.rateLimited) return;
+      if (data.error) {
+        setDbError(data.error);
+        return;
+      }
+      if (Array.isArray(data.rooms)) setRooms(data.rooms);
+      if (Array.isArray(data.bookings)) {
+        setAllBookings(data.bookings);
+        if (currentUser?.role !== 'HOUSE_KEEPING') {
+          setGuests(deriveGuestsFromBookings(data.bookings));
+        }
+      }
+      if (Array.isArray(data.bills)) setAllBills(data.bills);
+      if (data.settings) applySettingsData(data.settings);
+      setDbError(null);
+    } catch (error: any) {
+      console.error('Error bootstrapping PMS data:', error.message || error);
+    }
+  };
+
   useEffect(() => {
     if (!authToken || !currentUser) return;
     const isHouseKeeping = currentUser.role === 'HOUSE_KEEPING';
 
-    fetchRooms();
-    fetchBookings();
-    fetchSettings();
-    if (!isHouseKeeping) {
-      fetchBills();
-      fetchGuests();
-    }
+    // Single fast round-trip instead of 5-6 separate cold requests
+    fetchBootstrap();
 
-    // Skip WebSocket connection on serverless platforms (Vercel / Netlify) or non-local HTTPS proxies
+    // Skip WebSocket connection on serverless platforms (Vercel / Netlify)
     const isLikelyServerless =
       window.location.hostname.endsWith('.vercel.app') ||
       window.location.hostname.endsWith('.netlify.app');
@@ -1264,7 +1352,6 @@ export default function App() {
       return;
     }
 
-    // WebSocket connection
     let socket: WebSocket | null = null;
     try {
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -1279,7 +1366,6 @@ export default function App() {
           const data = JSON.parse(event.data);
           if (data.type === 'BOOKING_UPDATED') {
             fetchBookings();
-            if (!isHouseKeeping) fetchGuests();
             performCheckAvailability();
           } else if (data.type === 'BILLS_UPDATED') {
             if (!isHouseKeeping) fetchBills();
@@ -1304,19 +1390,14 @@ export default function App() {
     };
   }, [authToken, currentUser?.role]);
 
-  // Cloud sync polling for serverless deployments (Vercel / Netlify) where WebSockets are unavailable
+  // Lightweight visibility-aware polling for serverless deployments (every 60s, single request)
   useEffect(() => {
     if (isNetlify && !isLive && authToken && currentUser) {
-      const isHouseKeeping = currentUser.role === 'HOUSE_KEEPING';
       const interval = setInterval(() => {
-        fetchBookings();
-        fetchRooms();
-        fetchSettings();
-        if (!isHouseKeeping) {
-          fetchBills();
-          fetchGuests();
+        if (document.visibilityState === 'visible') {
+          fetchBootstrap();
         }
-      }, 30000); // Poll every 30 seconds
+      }, 60000);
       return () => clearInterval(interval);
     }
   }, [isNetlify, isLive, authToken, currentUser?.role]);
@@ -1358,46 +1439,8 @@ export default function App() {
         setDbError(data.error);
         return;
       }
-      setHotelSettings(prev => ({ ...prev, ...(data || {}) }));
+      applySettingsData(data);
       setDbError(null);
-      
-      // Load WhatsApp settings from DB if present
-      if (data.wa_phone) setWaPhone(data.wa_phone);
-      if (data.wa_provider) setWaProvider(data.wa_provider);
-      if (data.wa_twilio_sid) setWaTwilioSid(data.wa_twilio_sid);
-      if (data.wa_twilio_token) setWaTwilioToken(data.wa_twilio_token);
-      if (data.wa_twilio_number) setWaTwilioNumber(data.wa_twilio_number);
-      if (data.wa_meta_phone_id) setWaMetaPhoneId(data.wa_meta_phone_id);
-      if (data.wa_meta_token) setWaMetaToken(data.wa_meta_token);
-
-      // Load Telegram settings from DB if present
-      if (data.tg_token) setTgToken(data.tg_token);
-      if (data.tg_chat_id) setTgChatId(data.tg_chat_id);
-      if (data.tg_forward_to_wa) setTgForwardToWa(data.tg_forward_to_wa === 'true');
-
-      // Load Stay Folio & Payment Ledger from DB settings if present
-      if (data.pms_folio_ledger) {
-        try {
-          const parsedLedger = JSON.parse(data.pms_folio_ledger);
-          if (parsedLedger && typeof parsedLedger === 'object') {
-            setFolioLedger(parsedLedger);
-          }
-        } catch {
-          console.warn('Could not parse pms_folio_ledger JSON.');
-        }
-      }
-
-      // Load Housekeeping task completion state from DB settings if present
-      if (data.pms_hk_status) {
-        try {
-          const parsedHk = JSON.parse(data.pms_hk_status);
-          if (parsedHk && typeof parsedHk === 'object') {
-            setHkStatus(parsedHk);
-          }
-        } catch {
-          console.warn('Could not parse pms_hk_status JSON.');
-        }
-      }
     } catch (error: any) {
       console.error("Error fetching settings:", error.message || error);
     }
@@ -1430,7 +1473,11 @@ export default function App() {
         setDbError(errorMessage);
         return;
       }
-      setAllBookings(Array.isArray(data) ? data : []);
+      const nextBookings = Array.isArray(data) ? data : [];
+      setAllBookings(nextBookings);
+      if (currentUser?.role !== 'HOUSE_KEEPING') {
+        setGuests(deriveGuestsFromBookings(nextBookings));
+      }
       setDbError(null);
     } catch (error: any) {
       console.error("Error fetching bookings:", error.message || error);
@@ -1453,6 +1500,7 @@ export default function App() {
         body: JSON.stringify({
           room_ids: selectedRoomIds,
           room_ac_types: roomAcTypes,
+          room_geyser_types: roomGeyserTypes,
           check_in: checkIn,
           check_out: checkOut,
           departure_time: departureTime,
@@ -2022,8 +2070,12 @@ export default function App() {
     // Room Details
     const roomRows = groupBookings.map(r => {
       const price = r.room_price;
+      const acLabel = (r as any).ac_type || roomAcTypes[r.room_id] || (r as any).rooms?.ac_type || 'Non-AC';
+      const geyserLabel = (r as any).geyser_type || roomGeyserTypes[r.room_id] || (r as any).rooms?.geyser_type || 'Non Geyser';
+      const amenities = [acLabel, geyserLabel].filter(Boolean).join(', ');
+      const roomNum = r.room_number ? `#${r.room_number}` : '';
       return [
-        (r as any).room_type || 'Selected Room',
+        `${(r as any).room_type || 'Selected Room'} (${[roomNum, amenities].filter(Boolean).join(' - ')})`,
         nights.toString(),
         `Rs. ${price}`,
         `Rs. ${price * nights}`
@@ -2751,9 +2803,12 @@ export default function App() {
     
     const roomRows = groupBookings.map((b, idx) => {
       const roomTotal = b.room_price * nights;
+      const acLabel = (b as any).ac_type || roomAcTypes[b.room_id] || (b as any).rooms?.ac_type || 'Non-AC';
+      const geyserLabel = (b as any).geyser_type || roomGeyserTypes[b.room_id] || (b as any).rooms?.geyser_type || 'Non Geyser';
+      const amenities = [acLabel, geyserLabel].filter(Boolean).join(', ');
       return [
         (idx + 1).toString(),
-        `Room Accommodation (#${b.room_number} - ${b.room_type})`,
+        `Room Accommodation (#${b.room_number} - ${b.room_type} - ${amenities})`,
         '996311',
         nights.toString(),
         `Rs. ${b.room_price}`,
@@ -3194,7 +3249,9 @@ Thank you for choosing ${hotelSettings.hotel_name}!
 
   const viewMeta: Record<ActiveView, { section: string; title: string }> = {
     dashboard: { section: 'Front Desk', title: 'Overview' },
+    housekeeping: { section: 'Housekeeping', title: 'Room List' },
     tape_chart: { section: 'Front Desk', title: 'Tape Chart' },
+    grid_download: { section: 'Operations', title: 'GRID Download' },
     availability: { section: 'Front Desk', title: 'Availability & Booking' },
     bookings: { section: 'Front Desk', title: 'Reservations' },
     ai_chatbot: { section: 'Front Desk', title: 'Quick Desk' },
@@ -3204,33 +3261,49 @@ Thank you for choosing ${hotelSettings.hotel_name}!
     all_bills: { section: 'Finance', title: 'Invoices & Reports' },
     settings: { section: 'Admin', title: 'Settings' },
   };
-  const currentMeta =
-    currentUser?.role === 'HOUSE_KEEPING'
-      ? { section: 'Housekeeping', title: 'Room List' }
-      : viewMeta[activeView];
+  const currentMeta = viewMeta[activeView];
 
   const handleAuthenticated = (user: StaffUser, token: string) => {
+    setJustLoggedOut(false);
     setApiAuthToken(token);
     authTokenRef.current = token;
     setAuthToken(token);
     setCurrentUser(user);
     const allowed = ROLE_ALLOWED_VIEWS[user.role] || [];
     if (!allowed.includes(activeView)) {
-      setActiveView('dashboard');
+      setActiveView(allowed[0] || 'dashboard');
     }
   };
 
-  const handleLogout = () => {
-    apiFetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
-    setApiAuthToken(null);
-    authTokenRef.current = null;
-    setAuthToken(null);
-    setCurrentUser(null);
-    setMobileNavOpen(false);
-    setRooms([]);
-    setAllBookings([]);
-    setAllBills([]);
-    setGuests([]);
+  const handleLogout = async () => {
+    if (signingOut) return;
+    setSigningOut(true);
+    setJustLoggedOut(true);
+    // Clear server cookie BEFORE unmounting to prevent immediate auto-resume race
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 2500);
+      await apiFetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+    } catch {
+      // Proceed with local sign-out even if network is slow/offline
+    } finally {
+      setApiAuthToken(null);
+      authTokenRef.current = null;
+      setAuthToken(null);
+      setCurrentUser(null);
+      setMobileNavOpen(false);
+      setRooms([]);
+      setAllBookings([]);
+      setAllBills([]);
+      setGuests([]);
+      setHkStatus({});
+      setSigningOut(false);
+    }
   };
 
   if (!currentUser || !authToken) {
@@ -3242,14 +3315,14 @@ Thank you for choosing ${hotelSettings.hotel_name}!
             : 'Golden Peacock'
         }
         logoUrl={hotelSettings.logo_url}
+        skipAutoResume={justLoggedOut}
         onAuthenticated={handleAuthenticated}
       />
     );
   }
 
   const allowedViews = ROLE_ALLOWED_VIEWS[currentUser.role] || [];
-  const isManagerOrGM =
-    currentUser.role === 'GENERAL_MANAGER' || currentUser.role === 'MANAGER';
+  const isManagerOrGM = currentUser.role === 'MANAGING_DIRECTOR';
   const isHouseKeeping = currentUser.role === 'HOUSE_KEEPING';
 
   const renderPastBillsReportsSection = (mode: 'full' | 'normal_only' = 'full') => {
@@ -3597,12 +3670,12 @@ Thank you for choosing ${hotelSettings.hotel_name}!
             </nav>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             {!isHouseKeeping && (
               <>
                 <button
                   onClick={() => setShowManualBill(true)}
-                  className="hidden sm:inline-flex h-9 px-3.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                  className="hidden md:inline-flex h-9 px-3.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
                 >
                   <FileText size={14} strokeWidth={1.75} />
                   <span>Manual Bill</span>
@@ -3612,10 +3685,25 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                   className="h-9 px-3.5 rounded-lg bg-primary hover:bg-primary-hover text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 shadow-xs"
                 >
                   <Plus size={15} strokeWidth={2} />
-                  <span>New Booking</span>
+                  <span className="hidden sm:inline">New Booking</span>
+                  <span className="sm:hidden">Book</span>
                 </button>
               </>
             )}
+            <span className="hidden lg:inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-slate-100 text-slate-700 text-xs font-medium whitespace-nowrap">
+              <ShieldCheck size={13} className="text-primary shrink-0" />
+              {currentUser.label}
+            </span>
+            <button
+              type="button"
+              onClick={handleLogout}
+              disabled={signingOut}
+              className="h-9 px-3 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 hover:border-rose-200 hover:text-rose-700 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+              title="Sign out / Switch user"
+            >
+              <LogOut size={14} strokeWidth={1.85} />
+              <span>{signingOut ? 'Exiting...' : 'Sign out'}</span>
+            </button>
           </div>
         </header>
 
@@ -3656,7 +3744,7 @@ Thank you for choosing ${hotelSettings.hotel_name}!
         )}
 
         <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-20 lg:py-8 lg:pb-8">
-          {activeView === 'dashboard' && isHouseKeeping ? (
+          {activeView === 'housekeeping' || (activeView === 'dashboard' && isHouseKeeping) ? (
             <HousekeepingView
               rooms={rooms}
               bookings={allBookings}
@@ -3714,6 +3802,28 @@ Thank you for choosing ${hotelSettings.hotel_name}!
               }}
               onOpenStayFolio={(booking) => {
                 setFolioBookingKey(booking.booking_id || String(booking.id));
+              }}
+            />
+          ) : activeView === 'grid_download' ? (
+            <GridDownloadView
+              hotelName={hotelSettings.hotel_name || 'Golden Peacock'}
+              hotelAddress={hotelSettings.hotel_address || ''}
+              hotelPhone={hotelSettings.contact_info || ''}
+              generatedBy={currentUser?.label || ''}
+              rooms={rooms}
+              bookings={allBookings}
+              folioLedger={folioLedger}
+              todayDate={getLocalDateString()}
+              onOpenStayFolio={(booking) => {
+                setFolioBookingKey(booking.booking_id || String(booking.id));
+              }}
+              onQuickBookRoom={(roomNum, checkInDate) => {
+                setRoomNumber(roomNum);
+                setCheckIn(checkInDate);
+                const nextDay = new Date(`${checkInDate}T00:00:00`);
+                nextDay.setDate(nextDay.getDate() + 1);
+                setCheckOut(getLocalDateString(nextDay));
+                setActiveView('availability');
               }}
             />
           ) : activeView === 'availability' ? (
@@ -3975,9 +4085,13 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                                     const newAcTypes = { ...roomAcTypes };
                                     delete newAcTypes[room.id];
                                     setRoomAcTypes(newAcTypes);
+                                    const newGeyserTypes = { ...roomGeyserTypes };
+                                    delete newGeyserTypes[room.id];
+                                    setRoomGeyserTypes(newGeyserTypes);
                                   } else {
                                     setSelectedRoomIds([...selectedRoomIds, room.id]);
-                                    setRoomAcTypes({ ...roomAcTypes, [room.id]: 'Non-AC' });
+                                    setRoomAcTypes({ ...roomAcTypes, [room.id]: room.ac_type === 'AC' ? 'AC' : 'Non-AC' });
+                                    setRoomGeyserTypes({ ...roomGeyserTypes, [room.id]: room.geyser_type === 'Geyser' ? 'Geyser' : 'Non Geyser' });
                                   }
                                 }}
                                 className={`p-4 rounded-2xl border transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${!room.is_available ? 'bg-rose-50/30 border-rose-100/50 opacity-80 cursor-not-allowed' : selectedRoomIds.includes(room.id) ? 'bg-primary text-white border-primary shadow-md cursor-pointer' : 'bg-white text-black border-black/5 hover:border-primary cursor-pointer'}`}
@@ -4002,19 +4116,39 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                                   {room.is_available && (
                                     <div className="text-right flex flex-col items-end gap-2">
                                       {selectedRoomIds.includes(room.id) && (
-                                        <div className="flex bg-white/10 rounded-lg p-0.5 border border-white/20 mb-1" onClick={(e) => e.stopPropagation()}>
-                                          <button
-                                            onClick={() => setRoomAcTypes({ ...roomAcTypes, [room.id]: 'AC' })}
-                                            className={`px-3 py-1 rounded-md text-[10px] font-bold transition-all ${roomAcTypes[room.id] === 'AC' ? 'bg-white text-primary shadow-sm' : 'text-white/60 hover:text-white'}`}
-                                          >
-                                            AC
-                                          </button>
-                                          <button
-                                            onClick={() => setRoomAcTypes({ ...roomAcTypes, [room.id]: 'Non-AC' })}
-                                            className={`px-3 py-1 rounded-md text-[10px] font-bold transition-all ${roomAcTypes[room.id] === 'Non-AC' ? 'bg-white text-primary shadow-sm' : 'text-white/60 hover:text-white'}`}
-                                          >
-                                            Non-AC
-                                          </button>
+                                        <div className="flex flex-wrap items-center justify-end gap-1.5 mb-1" onClick={(e) => e.stopPropagation()}>
+                                          <div className="flex bg-white/10 rounded-lg p-0.5 border border-white/20">
+                                            <button
+                                              type="button"
+                                              onClick={() => setRoomAcTypes({ ...roomAcTypes, [room.id]: 'AC' })}
+                                              className={`px-2.5 py-1 rounded-md text-[10px] font-bold transition-all ${roomAcTypes[room.id] === 'AC' ? 'bg-white text-primary shadow-sm' : 'text-white/60 hover:text-white'}`}
+                                            >
+                                              AC
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => setRoomAcTypes({ ...roomAcTypes, [room.id]: 'Non-AC' })}
+                                              className={`px-2.5 py-1 rounded-md text-[10px] font-bold transition-all ${roomAcTypes[room.id] === 'Non-AC' || !roomAcTypes[room.id] ? 'bg-white text-primary shadow-sm' : 'text-white/60 hover:text-white'}`}
+                                            >
+                                              Non-AC
+                                            </button>
+                                          </div>
+                                          <div className="flex bg-white/10 rounded-lg p-0.5 border border-white/20">
+                                            <button
+                                              type="button"
+                                              onClick={() => setRoomGeyserTypes({ ...roomGeyserTypes, [room.id]: 'Geyser' })}
+                                              className={`px-2.5 py-1 rounded-md text-[10px] font-bold transition-all ${roomGeyserTypes[room.id] === 'Geyser' ? 'bg-white text-primary shadow-sm' : 'text-white/60 hover:text-white'}`}
+                                            >
+                                              Geyser
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => setRoomGeyserTypes({ ...roomGeyserTypes, [room.id]: 'Non Geyser' })}
+                                              className={`px-2.5 py-1 rounded-md text-[10px] font-bold transition-all ${roomGeyserTypes[room.id] === 'Non Geyser' || !roomGeyserTypes[room.id] ? 'bg-white text-primary shadow-sm' : 'text-white/60 hover:text-white'}`}
+                                            >
+                                              Non Geyser
+                                            </button>
+                                          </div>
                                         </div>
                                       )}
                                       <div className="flex items-center gap-2">
@@ -6798,7 +6932,7 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                       <button 
                         onClick={() => setManualBillData({
                           ...manualBillData, 
-                          rooms: [...manualBillData.rooms, { room_number: '', room_type: '', room_price: 0 }]
+                          rooms: [...manualBillData.rooms, { room_number: '', room_type: '', room_price: 0, ac_type: 'Non-AC', geyser_type: 'Non Geyser' }]
                         })}
                         className="text-xs font-bold text-primary flex items-center gap-1 hover:underline"
                       >
@@ -6857,6 +6991,20 @@ Thank you for choosing ${hotelSettings.hotel_name}!
 
                         <div className="grid grid-cols-2 gap-4">
                           <div className="space-y-1.5">
+                            <label className="text-[10px] font-bold uppercase tracking-widest text-black/40 font-semibold">Base Price (Per Night)</label>
+                            <input 
+                              type="number"
+                              placeholder="Base rate"
+                              value={room.room_price || ''}
+                              onChange={(e) => {
+                                const newRooms = [...manualBillData.rooms];
+                                newRooms[index].room_price = parseFloat(e.target.value) || 0;
+                                setManualBillData({...manualBillData, rooms: newRooms});
+                              }}
+                              className="w-full h-11 px-3.5 rounded-xl bg-white border border-black/10 focus:border-primary focus:ring-0 transition-all outline-none text-sm"
+                            />
+                          </div>
+                          <div className="space-y-1.5">
                             <label className="text-[10px] font-bold uppercase tracking-widest text-black/40 font-semibold text-primary">Total Fare (Incl. GST)</label>
                             <input 
                               type="number"
@@ -6874,19 +7022,39 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                               className="w-full h-11 px-3.5 rounded-xl bg-white border border-primary/20 focus:border-primary focus:ring-0 transition-all outline-none text-sm font-semibold"
                             />
                           </div>
+                        </div>
+
+                        {/* AC and Geyser Options */}
+                        <div className="grid grid-cols-2 gap-4 pt-1 border-t border-black/5">
                           <div className="space-y-1.5">
-                            <label className="text-[10px] font-bold uppercase tracking-widest text-black/40 font-semibold">Base Price (Per Night)</label>
-                            <input 
-                              type="number"
-                              placeholder="Base rate"
-                              value={room.room_price || ''}
+                            <label className="text-[10px] font-bold uppercase tracking-widest text-black/40">AC Option</label>
+                            <select
+                              value={room.ac_type || 'Non-AC'}
                               onChange={(e) => {
                                 const newRooms = [...manualBillData.rooms];
-                                newRooms[index].room_price = parseFloat(e.target.value) || 0;
+                                newRooms[index].ac_type = e.target.value as any;
                                 setManualBillData({...manualBillData, rooms: newRooms});
                               }}
-                              className="w-full h-11 px-3.5 rounded-xl bg-white border border-black/10 focus:border-primary focus:ring-0 transition-all outline-none text-sm"
-                            />
+                              className="w-full h-11 px-3.5 rounded-xl bg-white border border-black/10 focus:border-primary focus:ring-0 transition-all outline-none text-sm font-semibold text-slate-800"
+                            >
+                              <option value="AC">AC</option>
+                              <option value="Non-AC">Non-AC</option>
+                            </select>
+                          </div>
+                          <div className="space-y-1.5">
+                            <label className="text-[10px] font-bold uppercase tracking-widest text-black/40">Geyser Option</label>
+                            <select
+                              value={room.geyser_type || 'Non Geyser'}
+                              onChange={(e) => {
+                                const newRooms = [...manualBillData.rooms];
+                                newRooms[index].geyser_type = e.target.value as any;
+                                setManualBillData({...manualBillData, rooms: newRooms});
+                              }}
+                              className="w-full h-11 px-3.5 rounded-xl bg-white border border-black/10 focus:border-primary focus:ring-0 transition-all outline-none text-sm font-semibold text-slate-800"
+                            >
+                              <option value="Geyser">Geyser</option>
+                              <option value="Non Geyser">Non Geyser</option>
+                            </select>
                           </div>
                         </div>
                       </div>
@@ -6924,6 +7092,8 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                             room_number: room.room_number,
                             room_type: room.room_type,
                             room_price: room.room_price,
+                            ac_type: room.ac_type || 'Non-AC',
+                            geyser_type: room.geyser_type || 'Non Geyser',
                             check_in: manualBillData.check_in,
                             check_out: manualBillData.check_out,
                             dsda_charge: 0,
@@ -6960,6 +7130,8 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                             room_number: room.room_number,
                             room_type: room.room_type,
                             room_price: room.room_price,
+                            ac_type: room.ac_type || 'Non-AC',
+                            geyser_type: room.geyser_type || 'Non Geyser',
                             check_in: manualBillData.check_in,
                             check_out: manualBillData.check_out,
                             dsda_charge: 0,

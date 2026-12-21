@@ -115,3 +115,36 @@
   background: rgba(255, 255, 255, 0.14);
   border-radius: 9999px;
 }
+
+@media print {
+  @page {
+    size: A4 landscape;
+    margin: 5mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  aside,
+  header,
+  nav {
+    display: none !important;
+  }
+
+  main {
+    max-width: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  .pms-grid-print-sheet {
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+}
+
+

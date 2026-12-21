@@ -1,6 +1,8 @@
 export type ActiveView =
   | 'dashboard'
+  | 'housekeeping'
   | 'tape_chart'
+  | 'grid_download'
   | 'availability'
   | 'bookings'
   | 'profiles'
@@ -18,6 +20,7 @@ export interface PmsRoom {
   plan: string;
   description: string;
   ac_type?: string;
+  geyser_type?: string;
   image_url?: string;
   is_available?: boolean;
 }
@@ -41,6 +44,8 @@ export interface PmsBooking {
   room_number: string;
   room_type: string;
   room_price: number;
+  ac_type?: string;
+  geyser_type?: string;
   dsda_charge?: number;
   advance_payment: number;
   guest_gst?: string;
@@ -113,9 +118,8 @@ export interface StayFolio {
 export type FolioLedgerMap = Record<string, StayFolio>;
 
 export type StaffRole =
-  | 'GENERAL_MANAGER'
-  | 'MANAGER'
-  | 'FRONT_OFFICE'
+  | 'MANAGING_DIRECTOR'
+  | 'FRONT_OFFICE_MANAGER'
   | 'HOUSE_KEEPING';
 
 export interface StaffUser {
@@ -132,9 +136,11 @@ export interface StaffRoleInfo {
 }
 
 export const ROLE_ALLOWED_VIEWS: Record<StaffRole, ActiveView[]> = {
-  GENERAL_MANAGER: [
+  MANAGING_DIRECTOR: [
     'dashboard',
+    'housekeeping',
     'tape_chart',
+    'grid_download',
     'availability',
     'bookings',
     'ai_chatbot',
@@ -144,9 +150,11 @@ export const ROLE_ALLOWED_VIEWS: Record<StaffRole, ActiveView[]> = {
     'all_bills',
     'settings',
   ],
-  MANAGER: [
+  FRONT_OFFICE_MANAGER: [
     'dashboard',
+    'housekeeping',
     'tape_chart',
+    'grid_download',
     'availability',
     'bookings',
     'ai_chatbot',
@@ -156,16 +164,6 @@ export const ROLE_ALLOWED_VIEWS: Record<StaffRole, ActiveView[]> = {
     'all_bills',
     'settings',
   ],
-  FRONT_OFFICE: [
-    'dashboard',
-    'tape_chart',
-    'availability',
-    'bookings',
-    'ai_chatbot',
-    'profiles',
-    'billing',
-    'all_bills',
-  ],
-  HOUSE_KEEPING: ['dashboard'],
+  HOUSE_KEEPING: ['housekeeping'],
 };
 
