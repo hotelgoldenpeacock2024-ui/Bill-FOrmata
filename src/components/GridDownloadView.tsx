@@ -186,7 +186,7 @@ export const GridDownloadView: React.FC<GridDownloadViewProps> = ({
                 Floor-Wise 30-Room GRID Download
               </h2>
               <p className="text-sm text-slate-500">
-                Ground (101-108) · First Floor (201-208, 209, 211) · Second Floor (301-307, 308...) · A4 Landscape 1 page per date
+                Ground Floor · First Floor · Second Floor · A4 Landscape 1 page per date
               </p>
             </div>
           </div>
@@ -427,9 +427,6 @@ export const GridDownloadView: React.FC<GridDownloadViewProps> = ({
                     <span className="font-bold text-xs uppercase tracking-wider text-slate-900">
                       {floor.floorTitle}
                     </span>
-                    <span className="text-[11px] text-slate-500 font-medium hidden sm:inline">
-                      ({floor.subtitle})
-                    </span>
                   </div>
                   <span className="text-[10px] font-semibold text-slate-600 uppercase">
                     8 Columns Across
@@ -495,18 +492,16 @@ export const GridDownloadView: React.FC<GridDownloadViewProps> = ({
                                   <span className="text-[11px] font-extrabold tracking-wide text-slate-800">
                                     AVAILABLE
                                   </span>
-                                  <div className="flex flex-wrap items-center justify-center gap-1 mt-1 text-[9px] text-slate-500">
-                                    <span className="px-1 py-0.5 rounded bg-slate-100">{cell.acType}</span>
-                                    <span className="px-1 py-0.5 rounded bg-slate-100">{cell.geyserType}</span>
+                                  <div className="flex flex-wrap items-center justify-center gap-1 mt-1 text-[9.5px]">
+                                    <span className="px-1.5 py-0.5 rounded bg-white border border-slate-300 font-black text-black">{cell.acType}</span>
+                                    <span className="px-1.5 py-0.5 rounded bg-white border border-slate-300 font-black text-black">{cell.geyserType}</span>
                                   </div>
                                 </div>
                                 <div
                                   style={{ backgroundColor: style.accentHex }}
                                   className="px-2 py-1 text-center text-[9.5px] font-bold text-slate-700 font-mono tabular-nums border-t border-slate-200"
                                 >
-                                  {showPricing && cell.price > 0
-                                    ? `₹${cell.price.toLocaleString('en-IN')}/night`
-                                    : 'READY TO SELL'}
+                                  READY TO SELL
                                 </div>
                               </div>
                             ) : cell.status === 'turnover' && cell.departingStay && cell.arrivingStay ? (
@@ -542,56 +537,48 @@ export const GridDownloadView: React.FC<GridDownloadViewProps> = ({
                                   Turnover (Out + In)
                                 </div>
                               </div>
-                            ) : cell.stay ? (
+                              ) : cell.stay ? (
                               <div className="flex-1 flex flex-col justify-between">
-                                <div className="p-2 space-y-1">
-                                  <p className="text-[11px] font-bold text-slate-900 leading-snug line-clamp-1">
+                                <div className="p-2 space-y-1.5">
+                                  {/* Guest Name */}
+                                  <p className="text-sm font-black text-slate-900 leading-snug line-clamp-1">
                                     {cell.stay.guestName}
                                   </p>
-                                  <div className="flex items-center justify-between gap-1">
-                                    <span
-                                      style={{ color: style.textHex }}
-                                      className="text-[9.5px] font-bold font-mono truncate"
-                                    >
-                                      {cell.stay.adults}A
-                                      {cell.stay.children > 0 ? `+${cell.stay.children}C` : ''} · {cell.stay.plan} · D
-                                      {cell.stay.dayNumber}/{cell.stay.totalNights}
-                                    </span>
-                                    {(style.isBedsheetChange || cell.stay.isBedsheetDay) && (
-                                      <span className="px-1 py-0.5 rounded bg-amber-600 text-white text-[8px] font-extrabold leading-none shrink-0">
-                                        BS CHANGE
-                                      </span>
-                                    )}
-                                  </div>
-                                  <p className="text-[9.5px] font-mono text-slate-700 leading-none tabular-nums">
-                                    {formatShortDM(cell.stay.checkIn)} → {formatShortDM(cell.stay.checkOut)} ({cell.stay.totalNights}N)
-                                  </p>
-                                  <div className="flex items-center gap-1 text-[8.5px] text-slate-600 truncate">
-                                    <span className="px-1 py-0.2 rounded bg-white/70 border border-slate-200">
+                                  {/* Mobile Number under name in black colour */}
+                                  {cell.stay.phone ? (
+                                    <p className="text-xs font-mono font-black text-black tracking-wide leading-none">
+                                      {cell.stay.phone}
+                                    </p>
+                                  ) : null}
+
+                                  {/* AC AND NON AC | GEYSER AND NON GEYSER (BOLD FORMAT) */}
+                                  <div className="flex items-center gap-1.5 text-[10px] uppercase font-black text-black">
+                                    <span className="px-1.5 py-0.5 rounded bg-white border-2 border-slate-400 font-black text-black tracking-wide">
                                       {cell.acType}
                                     </span>
-                                    <span className="px-1 py-0.2 rounded bg-white/70 border border-slate-200">
+                                    <span className="px-1.5 py-0.5 rounded bg-white border-2 border-slate-400 font-black text-black tracking-wide">
                                       {cell.geyserType}
                                     </span>
-                                    {showPhone && cell.stay.phone && (
-                                      <span className="font-mono truncate">{cell.stay.phone}</span>
-                                    )}
+                                  </div>
+
+                                  {/* FOOD PACKAGE (BOLD FORMAT) */}
+                                  <div className="text-[11px] font-black uppercase text-black tracking-wide bg-amber-100/90 border border-amber-400/90 rounded px-1.5 py-0.5 inline-block">
+                                    {cell.stay.planLabel || cell.stay.plan}
                                   </div>
                                 </div>
 
                                 <div
                                   style={{ backgroundColor: style.accentHex }}
-                                  className="px-2 py-1 flex items-center justify-between gap-1 text-[9.5px] font-mono tabular-nums border-t"
-                                  style-border={style.borderHex}
+                                  className="px-2 py-1 text-center text-[10px] font-mono tabular-nums border-t border-slate-200"
                                 >
                                   {showPricing ? (
-                                    <span className="text-slate-900 font-bold block text-center w-full">
-                                      ₹{cell.stay.nightlyRate.toLocaleString('en-IN')}/night
+                                    <span className="text-black font-black block text-center w-full">
+                                      Rate: ₹{cell.stay.nightlyRate.toLocaleString('en-IN')}/night
                                     </span>
                                   ) : (
                                     <span
                                       style={{ color: style.textHex }}
-                                      className="w-full text-center font-bold uppercase text-[9px]"
+                                      className="w-full text-center font-black uppercase text-[9px]"
                                     >
                                       {style.shortLabel}
                                     </span>
@@ -648,7 +635,7 @@ export const GridDownloadView: React.FC<GridDownloadViewProps> = ({
       </div>
 
       <p className="text-xs text-slate-500 text-center print:hidden">
-        Each date exports as a crisp <strong>A4 Landscape (1 Date per Page)</strong> with Ground Floor (101-108), First Floor (201-208, 209, 211), and Second Floor (301-307, 308...).
+        Each date exports as a crisp <strong>A4 Landscape (1 Date per Page)</strong> with Ground Floor, First Floor, and Second Floor.
       </p>
     </div>
   );

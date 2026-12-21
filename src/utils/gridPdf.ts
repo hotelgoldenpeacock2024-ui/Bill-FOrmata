@@ -523,19 +523,19 @@ export function buildDailyRoomGrid(
     {
       floorKey: 'ground',
       floorTitle: 'GROUND FLOOR',
-      subtitle: 'Rooms 101 – 108',
+      subtitle: '',
       roomRows: groundRows,
     },
     {
       floorKey: 'first',
       floorTitle: 'FIRST FLOOR',
-      subtitle: 'Rooms 201, 203, 204, 205, 206, 208  |  Line 2: 210, 211',
+      subtitle: '',
       roomRows: firstFloorRows,
     },
     {
       floorKey: 'second',
       floorTitle: 'SECOND FLOOR',
-      subtitle: 'Rooms 301 – 308  |  Line 2: 309 – 313...',
+      subtitle: '',
       roomRows: secondFloorRows,
     },
   ];
@@ -842,25 +842,25 @@ function drawRoomCard(
 
   if (cell.status === 'vacant') {
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.2);
+    doc.setFontSize(7.5);
     doc.setTextColor(15, 23, 42);
-    doc.text('AVAILABLE', x + w / 2, bodyTop + (footerY - bodyTop) * 0.45, { align: 'center' });
+    doc.text('AVAILABLE', x + w / 2, bodyTop + 4.2, { align: 'center' });
 
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(4.8);
-    doc.setTextColor(100, 116, 139);
-    const tags = [cell.acType, cell.geyserType].filter(Boolean).join(' | ');
-    doc.text(truncateText(sanitizePdfText(tags), 24), x + w / 2, bodyTop + (footerY - bodyTop) * 0.76, {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(5.6);
+    doc.setTextColor(0, 0, 0);
+    const tags = [cell.acType, cell.geyserType].filter(Boolean).join(' | ').toUpperCase();
+    doc.text(truncateText(sanitizePdfText(tags), 24), x + w / 2, bodyTop + 9.2, {
       align: 'center',
     });
 
     doc.setFillColor(style.accentRgb[0], style.accentRgb[1], style.accentRgb[2]);
     doc.rect(x + 0.2, footerY, w - 0.4, footerH - 0.2, 'F');
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(4.7);
-    doc.setTextColor(51, 65, 85);
-    const rateText = showPricing && cell.price > 0 ? `Rs. ${cell.price.toLocaleString('en-IN')}/n` : 'READY TO SELL';
-    doc.text(rateText, x + w / 2, footerY + footerH - 1.3, { align: 'center' });
+    doc.setFontSize(5.0);
+    doc.setTextColor(71, 85, 105);
+    // User request: "Remove the rates which rooms are not booked"
+    doc.text('AVAILABLE', x + w / 2, footerY + footerH - 1.3, { align: 'center' });
     return;
   }
 
@@ -900,48 +900,52 @@ function drawRoomCard(
   const stay = cell.stay;
   if (!stay) return;
 
-  // USER SPEC: Only Show:
-  // 1. Guest Name
-  // 2. AC OR NON AC
-  // 3. GEYSER OR NON GEYSER
-  // 4. ROOM RATE
-  // 5. PACKAGE/ ONLY ROOM/ROOM WITH BREAKFAST
-
-  // Line 1: Guest Name (bold)
+  // USER SPEC:
+  // 1. Guest Name (bold)
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(6.8);
-  doc.setTextColor(15, 23, 42);
-  const nameLines = doc.splitTextToSize(sanitizePdfText(stay.guestName), w - 3.5).slice(0, 2);
-  doc.text(nameLines, x + 1.8, bodyTop + 2.8);
+  doc.setFontSize(6.6);
+  doc.setTextColor(0, 0, 0);
+  const nameLine = truncateText(sanitizePdfText(stay.guestName), 18);
+  doc.text(nameLine, x + 1.8, bodyTop + 2.5);
 
-  const afterNameY = bodyTop + (nameLines.length > 1 ? 7.6 : 5.8);
+  // 2. Mobile number under name in black colour
+  const hasPhone = Boolean(stay.phone && stay.phone.trim());
+  if (hasPhone) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(5.4);
+    doc.setTextColor(0, 0, 0); // Black color
+    doc.text(sanitizePdfText(stay.phone), x + 1.8, bodyTop + 5.7);
+  }
 
-  // Line 2: AC OR NON AC | GEYSER OR NON GEYSER
+  const afterPhoneY = bodyTop + (hasPhone ? 9.2 : 6.6);
+
+  // 3. BOLD AC AND NON AC | GEYSER AND NON GEYSER (BOLD, HIGH VISIBILITY, BLACK)
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(4.8);
-  doc.setTextColor(style.textRgb[0], style.textRgb[1], style.textRgb[2]);
-  const amenitiesLine = [stay.acType, stay.geyserType].filter(Boolean).join(' | ');
-  doc.text(truncateText(sanitizePdfText(amenitiesLine), 26), x + 1.8, afterNameY + 0.5);
+  doc.setFontSize(5.6);
+  doc.setTextColor(0, 0, 0); // Bold black
+  const amenitiesLine = [stay.acType, stay.geyserType].filter(Boolean).join(' | ').toUpperCase();
+  doc.text(truncateText(sanitizePdfText(amenitiesLine), 24), x + 1.8, afterPhoneY);
 
-  // Line 3: Package / Only Room / Room with Breakfast
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(4.8);
-  doc.setTextColor(51, 65, 85);
-  doc.text(truncateText(sanitizePdfText(stay.planLabel), 26), x + 1.8, afterNameY + 4.2);
+  // 4. BOLD FOOD PACKAGE (BOLD, HIGH VISIBILITY, BLACK)
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(5.6);
+  doc.setTextColor(0, 0, 0); // Bold black
+  const foodPackage = sanitizePdfText(stay.planLabel || stay.plan).toUpperCase();
+  doc.text(truncateText(foodPackage, 24), x + 1.8, afterPhoneY + 3.8);
 
-  // Bottom Footer Bar: ROOM RATE
+  // 5. Bottom Footer Bar: ROOM RATE (only for booked rooms)
   doc.setFillColor(style.accentRgb[0], style.accentRgb[1], style.accentRgb[2]);
   doc.rect(x + 0.2, footerY, w - 0.4, footerH - 0.2, 'F');
 
   if (showPricing) {
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(5.2);
-    doc.setTextColor(15, 23, 42);
+    doc.setFontSize(5.6);
+    doc.setTextColor(0, 0, 0);
     doc.text(`Rate: Rs. ${stay.nightlyRate.toLocaleString('en-IN')}`, x + w / 2, footerY + footerH - 1.3, { align: 'center' });
   } else {
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(4.6);
-    doc.setTextColor(style.textRgb[0], style.textRgb[1], style.textRgb[2]);
+    doc.setFontSize(4.8);
+    doc.setTextColor(0, 0, 0);
     doc.text(truncateText(style.shortLabel, 18), x + w / 2, footerY + footerH - 1.3, { align: 'center' });
   }
 }
@@ -968,10 +972,12 @@ function drawFloorHeading(
   doc.setTextColor(15, 23, 42);
   doc.text(title, x + 3.0, y + 3.3);
 
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(5.0);
-  doc.setTextColor(100, 116, 139);
-  doc.text(subtitle, x + doc.getTextWidth(title) + 5.5, y + 3.3);
+  if (subtitle && subtitle.trim()) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(5.0);
+    doc.setTextColor(100, 116, 139);
+    doc.text(subtitle, x + doc.getTextWidth(title) + 5.5, y + 3.3);
+  }
 }
 
 function drawLegendAndFooter(
