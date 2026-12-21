@@ -585,22 +585,9 @@ export const GridDownloadView: React.FC<GridDownloadViewProps> = ({
                                   style-border={style.borderHex}
                                 >
                                   {showPricing ? (
-                                    <>
-                                      <span className="text-slate-800 font-semibold">
-                                        ₹{cell.stay.nightlyRate.toLocaleString('en-IN')}/n
-                                      </span>
-                                      <span
-                                        className={`font-extrabold ${
-                                          cell.stay.balanceDue > 0 ? 'text-rose-700' : 'text-emerald-700'
-                                        }`}
-                                      >
-                                        {cell.stay.balanceDue > 0
-                                          ? `DUE ₹${cell.stay.balanceDue.toLocaleString('en-IN')}`
-                                          : cell.stay.isBilled
-                                            ? 'BILLED'
-                                            : 'PAID'}
-                                      </span>
-                                    </>
+                                    <span className="text-slate-900 font-bold block text-center w-full">
+                                      ₹{cell.stay.nightlyRate.toLocaleString('en-IN')}/night
+                                    </span>
                                   ) : (
                                     <span
                                       style={{ color: style.textHex }}

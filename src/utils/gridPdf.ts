@@ -935,19 +935,9 @@ function drawRoomCard(
 
   if (showPricing) {
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(5.0);
+    doc.setFontSize(5.2);
     doc.setTextColor(15, 23, 42);
-    doc.text(`Rate: Rs. ${stay.nightlyRate.toLocaleString('en-IN')}`, x + 1.8, footerY + footerH - 1.3);
-
-    const dueText = stay.balanceDue > 0 ? `DUE ₹${stay.balanceDue.toLocaleString('en-IN')}` : stay.isBilled ? 'BILLED' : 'PAID';
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(4.4);
-    doc.setTextColor(
-      stay.balanceDue > 0 ? 185 : 4,
-      stay.balanceDue > 0 ? 28 : 120,
-      stay.balanceDue > 0 ? 28 : 87
-    );
-    doc.text(truncateText(dueText, 12), x + w - 1.8, footerY + footerH - 1.3, { align: 'right' });
+    doc.text(`Rate: Rs. ${stay.nightlyRate.toLocaleString('en-IN')}`, x + w / 2, footerY + footerH - 1.3, { align: 'center' });
   } else {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(4.6);
