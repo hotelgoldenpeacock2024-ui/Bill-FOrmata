@@ -1182,37 +1182,209 @@ apiRouter.get("/bookings", async (req, res) => {
   }
 });
 
+function normalizePhoneDigits(phone?: string): string {
+  return String(phone || '').replace(/\D/g, '');
+}
+
+function phonesMatch(storedPhone?: string, queryPhone?: string): boolean {
+  const stored = normalizePhoneDigits(storedPhone);
+  const query = normalizePhoneDigits(queryPhone);
+  if (!stored || !query || query.length < 7) return false;
+  if (stored === query) return true;
+  if (stored.length >= 10 && query.length >= 10) {
+    return stored.slice(-10) === query.slice(-10);
+  }
+  return stored.endsWith(query) || stored.includes(query);
+}
+
+function formatPhoneForWhatsApp(phone?: string): string {
+  let digits = normalizePhoneDigits(phone);
+  if (!digits) return '';
+  if (digits.length === 11 && digits.startsWith('0')) {
+    digits = digits.slice(1);
+  }
+  if (digits.length === 10) {
+    digits = `91${digits}`;
+  }
+  return digits.length >= 10 ? digits : '';
+}
+
+function calcNightsServer(checkIn?: string, checkOut?: string): number {
+  if (!checkIn || !checkOut) return 1;
+  const d1 = new Date(`${String(checkIn).split('T')[0]}T00:00:00`);
+  const d2 = new Date(`${String(checkOut).split('T')[0]}T00:00:00`);
+  if (isNaN(d1.getTime()) || isNaN(d2.getTime())) return 1;
+  const diff = Math.round((d2.getTime() - d1.getTime()) / 86400000);
+  return Math.max(1, diff);
+}
+
 apiRouter.get("/guests", async (req, res) => {
   try {
     const supabase = getSupabase();
     const { data, error } = await supabase
       .from("bookings")
-      .select("guest_name, check_in, guest_phone, guest_email");
+      .select("id, booking_id, guest_name, check_in, check_out, guest_phone, guest_email, guest_gst, guest_address, room_price, plan, status, rooms (type, price)")
+      .order("check_in", { ascending: false });
 
     if (error) throw error;
 
-    // Group by guest_name manually since Supabase doesn't support GROUP BY in simple select
-    const guestMap = new Map();
+    // Group by guest_name (preferring latest stay details including check_out and room_price)
+    const guestMap = new Map<string, any>();
+    const groupIdsByGuest = new Map<string, Set<string>>();
+
     (data || []).forEach((b: any) => {
-      const existing = guestMap.get(b.guest_name) || { 
-        booking_count: 0, 
-        last_stay: b.check_in,
-        guest_phone: b.guest_phone,
-        guest_email: b.guest_email
-      };
-      guestMap.set(b.guest_name, {
-        guest_name: b.guest_name,
-        booking_count: existing.booking_count + 1,
-        last_stay: b.check_in > existing.last_stay ? b.check_in : existing.last_stay,
-        guest_phone: b.check_in >= existing.last_stay ? b.guest_phone : existing.guest_phone,
-        guest_email: b.check_in >= existing.last_stay ? b.guest_email : existing.guest_email
-      });
+      const name = String(b.guest_name || '').trim();
+      if (!name) return;
+      const gKey = b.booking_id || String(b.id);
+      if (!groupIdsByGuest.has(name)) groupIdsByGuest.set(name, new Set());
+      groupIdsByGuest.get(name)!.add(gKey);
+
+      const rate = Number(b.room_price) || Number(b.rooms?.price) || 0;
+      const roomType = b.rooms?.type || '';
+      const existing = guestMap.get(name);
+      if (!existing) {
+        guestMap.set(name, {
+          guest_name: name,
+          booking_count: 1,
+          total_stays: 1,
+          last_stay: b.check_in || '',
+          last_check_out: b.check_out || '',
+          last_room_rate: rate,
+          last_room_type: roomType,
+          last_plan: b.plan || 'Only Room',
+          guest_phone: b.guest_phone || '',
+          guest_email: b.guest_email || '',
+          guest_gst: b.guest_gst || '',
+          guest_address: b.guest_address || '',
+        });
+      } else {
+        const isNewer = String(b.check_in || '') > String(existing.last_stay || '');
+        const isSameOrNewer = String(b.check_in || '') >= String(existing.last_stay || '');
+        guestMap.set(name, {
+          guest_name: name,
+          booking_count: existing.booking_count + 1,
+          total_stays: groupIdsByGuest.get(name)!.size,
+          last_stay: isNewer ? (b.check_in || '') : existing.last_stay,
+          last_check_out: isSameOrNewer ? (b.check_out || existing.last_check_out) : existing.last_check_out,
+          last_room_rate: isSameOrNewer && rate > 0 ? rate : existing.last_room_rate,
+          last_room_type: isSameOrNewer && roomType ? roomType : existing.last_room_type,
+          last_plan: isSameOrNewer && b.plan ? b.plan : existing.last_plan,
+          guest_phone: isSameOrNewer && b.guest_phone ? b.guest_phone : existing.guest_phone,
+          guest_email: isSameOrNewer && b.guest_email ? b.guest_email : existing.guest_email,
+          guest_gst: isSameOrNewer && b.guest_gst ? b.guest_gst : existing.guest_gst,
+          guest_address: isSameOrNewer && b.guest_address ? b.guest_address : existing.guest_address,
+        });
+      }
     });
 
-    const guests = Array.from(guestMap.values()).sort((a, b) => b.last_stay.localeCompare(a.last_stay));
+    const guests = Array.from(guestMap.values()).sort((a, b) => String(b.last_stay || '').localeCompare(String(a.last_stay || '')));
     res.json(guests);
   } catch (error: any) {
     const errInfo = handleFirestoreError(error, OperationType.LIST, "bookings/guests");
+    res.status(500).json({ error: JSON.stringify(errInfo) });
+  }
+});
+
+apiRouter.get("/guests/lookup-by-phone", async (req, res) => {
+  const rawPhone = String(req.query.phone || '').trim();
+  const queryDigits = normalizePhoneDigits(rawPhone);
+  if (queryDigits.length < 7) {
+    return res.json({ found: false, guest: null, stays: [] });
+  }
+
+  try {
+    const supabase = getSupabase();
+    const { data, error } = await supabase
+      .from("bookings")
+      .select("id, booking_id, guest_name, guest_phone, guest_email, guest_gst, guest_address, check_in, check_out, plan, status, room_price, advance_payment, rooms (type, price)")
+      .not("guest_phone", "is", null)
+      .neq("guest_phone", "")
+      .order("check_in", { ascending: false })
+      .order("id", { ascending: false });
+
+    if (error) throw error;
+
+    const matched = (data || []).filter((b: any) => phonesMatch(b.guest_phone, queryDigits));
+    if (matched.length === 0) {
+      return res.json({ found: false, guest: null, stays: [] });
+    }
+
+    // Group matched rows by booking_id to summarize each stay
+    const staysMap = new Map<string, any>();
+    matched.forEach((b: any) => {
+      const key = b.booking_id || `ID-${b.id}`;
+      const rate = Number(b.room_price) || Number(b.rooms?.price) || 0;
+      const roomType = b.rooms?.type || 'Room';
+      const nights = calcNightsServer(b.check_in, b.check_out);
+
+      const existing = staysMap.get(key);
+      if (!existing) {
+        staysMap.set(key, {
+          booking_id: b.booking_id || String(b.id),
+          guest_name: b.guest_name || '',
+          guest_phone: b.guest_phone || '',
+          guest_email: b.guest_email || '',
+          guest_gst: b.guest_gst || '',
+          guest_address: b.guest_address || '',
+          check_in: b.check_in || '',
+          check_out: b.check_out || '',
+          nights,
+          plan: b.plan || 'Only Room',
+          status: b.status || 'confirmed',
+          rooms_count: 1,
+          room_types: [roomType],
+          room_rate: rate,
+          total_amount: rate * nights,
+        });
+      } else {
+        existing.rooms_count += 1;
+        if (!existing.room_types.includes(roomType)) existing.room_types.push(roomType);
+        existing.total_amount += rate * nights;
+        existing.room_rate = Math.round((existing.total_amount / Math.max(1, existing.rooms_count * existing.nights)));
+      }
+    });
+
+    const stays = Array.from(staysMap.values()).sort((a, b) =>
+      String(b.check_in || '').localeCompare(String(a.check_in || ''))
+    );
+
+    // Prefer the latest non-cancelled stay for auto-fill when available
+    const preferredStay = stays.find((s) => s.status !== 'cancelled') || stays[0];
+
+    res.json({
+      found: true,
+      guest: {
+        guest_name: preferredStay.guest_name,
+        guest_phone: preferredStay.guest_phone,
+        guest_email: preferredStay.guest_email,
+        guest_gst: preferredStay.guest_gst,
+        guest_address: preferredStay.guest_address,
+        last_check_in: preferredStay.check_in,
+        last_check_out: preferredStay.check_out,
+        last_nights: preferredStay.nights,
+        last_room_rate: preferredStay.room_rate,
+        last_room_type: preferredStay.room_types.join(', '),
+        last_plan: preferredStay.plan,
+        last_booking_id: preferredStay.booking_id,
+        total_stays: stays.length,
+      },
+      stays: stays.slice(0, 10).map((s) => ({
+        booking_id: s.booking_id,
+        guest_name: s.guest_name,
+        guest_phone: s.guest_phone,
+        check_in: s.check_in,
+        check_out: s.check_out,
+        nights: s.nights,
+        rooms_count: s.rooms_count,
+        room_type: s.room_types.join(', '),
+        room_rate: s.room_rate,
+        total_amount: Math.round(s.total_amount),
+        plan: s.plan,
+        status: s.status,
+      })),
+    });
+  } catch (error: any) {
+    const errInfo = handleFirestoreError(error, OperationType.LIST, "guests/lookup-by-phone");
     res.status(500).json({ error: JSON.stringify(errInfo) });
   }
 });
@@ -1251,10 +1423,26 @@ apiRouter.get("/guests/:name/bookings", async (req, res) => {
 });
 
 apiRouter.post("/bookings", async (req, res) => {
-  const { room_ids, check_in, check_out, departure_time, guest_name, guest_email, guest_phone, plan, adults, children, custom_prices, advance_payment, guest_gst, guest_address } = req.body;
+  const {
+    room_ids,
+    check_in,
+    check_out,
+    departure_time,
+    guest_name,
+    guest_email,
+    guest_phone,
+    plan,
+    adults,
+    children,
+    custom_prices,
+    advance_payment,
+    guest_gst,
+    guest_address,
+    send_whatsapp,
+  } = req.body;
   
-  if (!room_ids || !Array.isArray(room_ids)) {
-    return res.status(400).json({ error: "room_ids must be an array" });
+  if (!room_ids || !Array.isArray(room_ids) || room_ids.length === 0) {
+    return res.status(400).json({ error: "room_ids must be a non-empty array" });
   }
 
   const booking_id = `BK-${Date.now()}-${Math.random().toString(36).substr(2, 5).toUpperCase()}`;
@@ -1262,12 +1450,18 @@ apiRouter.post("/bookings", async (req, res) => {
   try {
     const supabase = getSupabase();
     // Fetch room details for all room_ids
-    const { data: rooms, error: roomsError } = await supabase.from("rooms").select("id, room_number, price").in("id", room_ids);
+    const { data: rooms, error: roomsError } = await supabase
+      .from("rooms")
+      .select("id, room_number, type, price")
+      .in("id", room_ids);
     if (roomsError) throw roomsError;
 
+    const cleanAdvance = Number(advance_payment) || 0;
     const bookingsToInsert = room_ids.map(id => {
-      const room = rooms.find(r => r.id === id);
-      const price = (custom_prices && custom_prices[id]) ? custom_prices[id] : (room ? room.price : 0);
+      const room = (rooms || []).find((r: any) => r.id === id);
+      const price = (custom_prices && custom_prices[id] !== undefined && custom_prices[id] !== '')
+        ? Number(custom_prices[id])
+        : (room ? Number(room.price) : 0);
       const roomNum = room ? room.room_number : 'N/A';
       
       return {
@@ -1276,21 +1470,21 @@ apiRouter.post("/bookings", async (req, res) => {
         check_in,
         check_out,
         departure_time,
-        guest_name,
-        guest_email,
-        guest_phone,
-        plan,
+        guest_name: String(guest_name || '').trim(),
+        guest_email: String(guest_email || '').trim(),
+        guest_phone: String(guest_phone || '').trim(),
+        plan: plan || 'Only Room',
         status: 'confirmed',
         check_in_time: '10:30 AM',
         check_out_time: '09:30 AM',
-        adults: adults || 1,
-        children: children || 0,
+        adults: Number(adults) || 1,
+        children: Number(children) || 0,
         room_number: roomNum,
         room_price: price,
         dsda_charge: 0,
-        advance_payment: advance_payment || 0,
-        guest_gst: guest_gst || '',
-        guest_address: guest_address || ''
+        advance_payment: cleanAdvance,
+        guest_gst: String(guest_gst || '').trim(),
+        guest_address: String(guest_address || '').trim()
       };
     });
 
@@ -1303,7 +1497,82 @@ apiRouter.post("/bookings", async (req, res) => {
     }
     
     broadcast({ type: 'BOOKING_UPDATED' });
-    res.json({ success: true, booking_id });
+
+    // Prepare WhatsApp booking bill (strictly showing Room Type only, NO room numbers)
+    const billRooms = room_ids.map((id: any) => {
+      const room = (rooms || []).find((r: any) => r.id === id);
+      const price = (custom_prices && custom_prices[id] !== undefined && custom_prices[id] !== '')
+        ? Number(custom_prices[id])
+        : (room ? Number(room.price) : 0);
+      return {
+        type: room?.type || 'Room',
+        price,
+      };
+    });
+
+    const waNumber = formatPhoneForWhatsApp(guest_phone);
+    const billText = await buildReservationBillWhatsAppText({
+      bookingId: booking_id,
+      guestName: String(guest_name || '').trim(),
+      guestPhone: String(guest_phone || '').trim(),
+      checkIn: check_in,
+      checkOut: check_out,
+      departureTime: departure_time || '09:30 AM',
+      plan: plan || 'Only Room',
+      adults: Number(adults) || 1,
+      children: Number(children) || 0,
+      advancePayment: cleanAdvance,
+      rooms: billRooms,
+    });
+
+    const whatsappLink = waNumber
+      ? `https://wa.me/${waNumber}?text=${encodeURIComponent(billText)}`
+      : '';
+
+    const whatsappStatus: {
+      attempted: boolean;
+      sent: boolean;
+      configured: boolean;
+      to: string;
+      error?: string;
+      whatsapp_link: string;
+      message_preview: string;
+    } = {
+      attempted: false,
+      sent: false,
+      configured: false,
+      to: waNumber,
+      whatsapp_link: whatsappLink,
+      message_preview: billText,
+    };
+
+    try {
+      const waBillConfig = await getWhatsAppBillConfig();
+      const isConfigured =
+        (waBillConfig.provider === 'twilio' && Boolean(waBillConfig.twilioSid && waBillConfig.twilioToken)) ||
+        (waBillConfig.provider === 'meta' && Boolean(waBillConfig.metaPhoneId && waBillConfig.metaToken));
+      whatsappStatus.configured = isConfigured;
+
+      const shouldAutoSend =
+        send_whatsapp !== false &&
+        waBillConfig.autoSendBill !== 'false' &&
+        Boolean(waNumber);
+
+      if (shouldAutoSend && isConfigured) {
+        whatsappStatus.attempted = true;
+        await sendWhatsAppBillMessage(waNumber, billText);
+        whatsappStatus.sent = true;
+      } else if (shouldAutoSend && !isConfigured) {
+        whatsappStatus.error = 'Booking Bill WhatsApp API is not configured yet in Settings → Guest Booking Bill (WhatsApp).';
+      }
+    } catch (waErr: any) {
+      whatsappStatus.attempted = true;
+      whatsappStatus.sent = false;
+      whatsappStatus.error = formatWhatsAppApiError(waErr);
+      console.warn('Auto WhatsApp bill send failed (booking was still saved):', whatsappStatus.error);
+    }
+
+    res.json({ success: true, booking_id, whatsapp_status: whatsappStatus });
   } catch (error: any) {
     const errInfo = handleFirestoreError(error, OperationType.CREATE, "bookings");
     res.status(500).json({ error: JSON.stringify(errInfo) });
@@ -2001,8 +2270,19 @@ Default bill_type to 'GST' if GSTIN is present or mentioned, otherwise 'GST' if 
   }
 });
 
-// WhatsApp Automated Reminders Helper Functions & Endpoints
-async function getWhatsAppConfig() {
+interface WhatsAppOverrideConfig {
+  provider?: string;
+  twilioSid?: string;
+  twilioToken?: string;
+  twilioNumber?: string;
+  metaPhoneId?: string;
+  metaToken?: string;
+  recipientPhone?: string;
+  autoSendBill?: string;
+}
+
+// Daily Cron / Morning Summary WhatsApp Config (kept strictly separate from Guest Booking Bill API)
+async function getWhatsAppConfig(override?: WhatsAppOverrideConfig) {
   const config = {
     provider: process.env.WHATSAPP_PROVIDER || "meta",
     twilioSid: process.env.TWILIO_ACCOUNT_SID || "",
@@ -2033,28 +2313,206 @@ async function getWhatsAppConfig() {
       }
     }
   } catch (err) {
-    console.warn("Could not load WhatsApp config from Supabase settings:", err);
+    console.warn("Could not load Daily Cron WhatsApp config from Supabase settings:", err);
+  }
+
+  if (override) {
+    if (override.provider) config.provider = override.provider;
+    if (override.twilioSid) config.twilioSid = override.twilioSid;
+    if (override.twilioToken) config.twilioToken = override.twilioToken;
+    if (override.twilioNumber) config.twilioNumber = override.twilioNumber;
+    if (override.metaPhoneId) config.metaPhoneId = override.metaPhoneId;
+    if (override.metaToken) config.metaToken = override.metaToken;
+    if (override.recipientPhone) config.recipientPhone = override.recipientPhone;
   }
 
   return config;
 }
 
-async function sendWhatsAppMessage(recipientPhone: string, messageBody: string) {
-  const config = await getWhatsAppConfig();
-  
-  const targetPhone = recipientPhone || config.recipientPhone;
+// Guest Booking Bill Auto-Send WhatsApp Config (completely independent from Daily Cron API)
+async function getWhatsAppBillConfig(override?: WhatsAppOverrideConfig) {
+  const config = {
+    provider: process.env.WA_BILL_PROVIDER || "meta",
+    twilioSid: process.env.WA_BILL_TWILIO_SID || "",
+    twilioToken: process.env.WA_BILL_TWILIO_TOKEN || "",
+    twilioNumber: process.env.WA_BILL_TWILIO_NUMBER || "whatsapp:+14155238886",
+    metaPhoneId: process.env.WA_BILL_META_PHONE_ID || "",
+    metaToken: process.env.WA_BILL_META_TOKEN || "",
+    recipientPhone: "",
+    autoSendBill: process.env.WA_BILL_AUTO_SEND || "true",
+  };
+
+  try {
+    const supabase = getSupabase();
+    if (supabase) {
+      const { data, error } = await supabase.from("settings").select("*");
+      if (!error && data && data.length > 0) {
+        const dbSettings = data.reduce((acc: any, curr: any) => {
+          acc[curr.key] = curr.value;
+          return acc;
+        }, {});
+
+        if (dbSettings.wa_bill_provider) config.provider = dbSettings.wa_bill_provider;
+        if (dbSettings.wa_bill_twilio_sid) config.twilioSid = dbSettings.wa_bill_twilio_sid;
+        if (dbSettings.wa_bill_twilio_token) config.twilioToken = dbSettings.wa_bill_twilio_token;
+        if (dbSettings.wa_bill_twilio_number) config.twilioNumber = dbSettings.wa_bill_twilio_number;
+        if (dbSettings.wa_bill_meta_phone_id) config.metaPhoneId = dbSettings.wa_bill_meta_phone_id;
+        if (dbSettings.wa_bill_meta_token) config.metaToken = dbSettings.wa_bill_meta_token;
+        if (dbSettings.wa_bill_test_phone) config.recipientPhone = dbSettings.wa_bill_test_phone;
+        if (dbSettings.wa_auto_send_bill !== undefined) config.autoSendBill = dbSettings.wa_auto_send_bill;
+      }
+    }
+  } catch (err) {
+    console.warn("Could not load Booking Bill WhatsApp config from Supabase settings:", err);
+  }
+
+  if (override) {
+    if (override.provider) config.provider = override.provider;
+    if (override.twilioSid) config.twilioSid = override.twilioSid;
+    if (override.twilioToken) config.twilioToken = override.twilioToken;
+    if (override.twilioNumber) config.twilioNumber = override.twilioNumber;
+    if (override.metaPhoneId) config.metaPhoneId = override.metaPhoneId;
+    if (override.metaToken) config.metaToken = override.metaToken;
+    if (override.recipientPhone) config.recipientPhone = override.recipientPhone;
+    if (override.autoSendBill !== undefined) config.autoSendBill = override.autoSendBill;
+  }
+
+  return config;
+}
+
+function formatWhatsAppApiError(err: any): string {
+  let errorMsg = err?.message || "Failed to send WhatsApp message";
+  if (err?.response?.data?.error) {
+    const metaError = err.response.data.error;
+    const code = metaError.code;
+    const rawMessage = metaError.message || "";
+    errorMsg = `Meta API Error: ${rawMessage}`;
+    if (code === 131030) {
+      errorMsg = `WhatsApp 24-Hour Customer Window Rule: Guest must message your WhatsApp Business number first, or use an approved WhatsApp template.`;
+    } else if (code === 100 && (rawMessage.includes("param") || rawMessage.includes("phone"))) {
+      errorMsg = `Meta API Parameter Error: Verify the recipient phone number includes country code (e.g. 91xxxxxxxxxx) without '+' or spaces.`;
+    } else if (code === 190) {
+      errorMsg = `Meta Access Token Expired/Invalid. Please update with a permanent token in Settings.`;
+    } else if (code === 200 || rawMessage.includes("permission") || rawMessage.includes("system user")) {
+      errorMsg = `Meta Permission Denied: Check your System User Access Token permissions in Meta Business Settings.`;
+    }
+  }
+  return errorMsg;
+}
+
+async function buildReservationBillWhatsAppText(params: {
+  bookingId: string;
+  guestName: string;
+  guestPhone: string;
+  checkIn: string;
+  checkOut: string;
+  departureTime?: string;
+  plan: string;
+  adults: number;
+  children: number;
+  advancePayment: number;
+  rooms: { type: string; price: number }[];
+}): Promise<string> {
+  let hotelName = "Hotel Golden Peacock";
+  let hotelAddress = "";
+  let hotelPhone = "";
+
+  try {
+    const supabase = getSupabase();
+    if (supabase) {
+      const { data } = await supabase
+        .from("settings")
+        .select("key, value")
+        .in("key", ["hotel_name", "hotel_address", "hotel_phone"]);
+      (data || []).forEach((row: any) => {
+        if (row.key === "hotel_name" && row.value) hotelName = row.value;
+        if (row.key === "hotel_address" && row.value) hotelAddress = row.value;
+        if (row.key === "hotel_phone" && row.value) hotelPhone = row.value;
+      });
+    }
+  } catch (err) {
+    console.warn("Could not load hotel branding for WhatsApp bill:", err);
+  }
+
+  const nights = calcNightsServer(params.checkIn, params.checkOut);
+  const subtotal = params.rooms.reduce((sum, r) => sum + (Number(r.price) || 0) * nights, 0);
+  const advance = Number(params.advancePayment) || 0;
+  const balance = Math.max(0, subtotal - advance);
+
+  // Room numbers are intentionally omitted — only room type is shown in confirmation/bill
+  const roomLines = params.rooms
+    .map((r, idx) => {
+      const rate = Math.round(Number(r.price) || 0);
+      const lineTotal = Math.round(rate * nights);
+      return `${idx + 1}. ${r.type} — Rs. ${rate}/night x ${nights}N = *Rs. ${lineTotal}*`;
+    })
+    .join("\n");
+
+  const lines: string[] = [
+    `🏨 *${hotelName}*`,
+  ];
+  if (hotelAddress) lines.push(hotelAddress);
+  if (hotelPhone) lines.push(`Contact: ${hotelPhone}`);
+  lines.push(
+    ``,
+    `✅ *Booking Confirmation & Bill*`,
+    `Booking ID: *${params.bookingId}*`,
+    `━━━━━━━━━━━━━━━━━━`,
+    `👤 Guest: *${params.guestName || 'Guest'}*`,
+    `📞 Phone: ${params.guestPhone || 'N/A'}`,
+    `👥 Guests: ${params.adults} Adult${params.adults > 1 ? 's' : ''}${params.children > 0 ? `, ${params.children} Child${params.children > 1 ? 'ren' : ''}` : ''}`,
+    ``,
+    `📅 Check-in: *${formatToDDMMYYYY(params.checkIn)}* (10:30 AM)`,
+    `📅 Check-out: *${formatToDDMMYYYY(params.checkOut)}* (${params.departureTime || '09:30 AM'})`,
+    `🌙 Stay: ${nights} Night${nights > 1 ? 's' : ''}`,
+    `🍽️ Plan: ${params.plan || 'Only Room'}`,
+    ``,
+    `🛏️ *Room Details*`,
+    roomLines,
+    `━━━━━━━━━━━━━━━━━━`,
+    `Total Amount: *Rs. ${Math.round(subtotal)}*`,
+  );
+  if (advance > 0) {
+    lines.push(`Advance Paid: Rs. ${Math.round(advance)}`);
+    lines.push(`Balance Due: *Rs. ${Math.round(balance)}*`);
+  }
+  lines.push(
+    ``,
+    `Thank you for choosing ${hotelName}! We look forward to hosting you.`
+  );
+  return lines.join("\n");
+}
+
+async function dispatchWhatsAppViaConfig(
+  recipientPhone: string,
+  messageBody: string,
+  config: {
+    provider: string;
+    twilioSid: string;
+    twilioToken: string;
+    twilioNumber: string;
+    metaPhoneId: string;
+    metaToken: string;
+    recipientPhone: string;
+  },
+  label: string
+) {
+  const rawTarget = recipientPhone || config.recipientPhone;
+  const cleanTo = formatPhoneForWhatsApp(rawTarget);
+  if (!cleanTo) {
+    throw new Error("Invalid recipient WhatsApp phone number. Please provide a valid 10+ digit phone number.");
+  }
   const provider = config.provider;
-  
+
   if (provider === "twilio") {
     const sid = config.twilioSid;
     const token = config.twilioToken;
     const fromNumber = config.twilioNumber;
 
     if (!sid || !token) {
-      throw new Error("Missing TWILIO_ACCOUNT_SID or TWILIO_AUTH_TOKEN in environment variables or database settings.");
+      throw new Error(`Missing Twilio Account SID or Auth Token for ${label}.`);
     }
 
-    const cleanTo = targetPhone.replace(/\D/g, '');
     const toFormatted = `whatsapp:+${cleanTo}`;
     const fromFormatted = fromNumber.startsWith('whatsapp:') ? fromNumber : `whatsapp:${fromNumber}`;
 
@@ -2079,10 +2537,9 @@ async function sendWhatsAppMessage(recipientPhone: string, messageBody: string) 
     const token = config.metaToken;
 
     if (!phoneId || !token) {
-      throw new Error("Missing META_WHATSAPP_PHONE_NUMBER_ID or META_WHATSAPP_ACCESS_TOKEN in environment variables or database settings.");
+      throw new Error(`Missing Meta Phone Number ID or Access Token for ${label}.`);
     }
 
-    const cleanTo = targetPhone.replace(/\D/g, '');
     const response = await axios.post(
       `https://graph.facebook.com/v18.0/${phoneId}/messages`,
       {
@@ -2106,6 +2563,24 @@ async function sendWhatsAppMessage(recipientPhone: string, messageBody: string) 
   } else {
     throw new Error(`Unsupported WhatsApp provider: ${provider}`);
   }
+}
+
+async function sendWhatsAppMessage(
+  recipientPhone: string,
+  messageBody: string,
+  override?: WhatsAppOverrideConfig
+) {
+  const config = await getWhatsAppConfig(override);
+  return dispatchWhatsAppViaConfig(recipientPhone, messageBody, config, "Daily Summary WhatsApp");
+}
+
+async function sendWhatsAppBillMessage(
+  recipientPhone: string,
+  messageBody: string,
+  override?: WhatsAppOverrideConfig
+) {
+  const config = await getWhatsAppBillConfig(override);
+  return dispatchWhatsAppViaConfig(recipientPhone, messageBody, config, "Guest Booking Bill WhatsApp");
 }
 
 function formatToDDMMYYYY(dateStr: string): string {
@@ -2195,56 +2670,152 @@ async function buildDailyReminderText(targetDateStr: string) {
   return body;
 }
 
-// WhatsApp Connection Manual Test Endpoint
+// Daily Cron / Summary WhatsApp Connection Manual Test Endpoint
 apiRouter.post("/whatsapp/test", async (req, res) => {
   const { phone, provider, twilioSid, twilioToken, twilioNumber, metaPhoneId, metaToken } = req.body;
   
   const recipient = phone || "8777264725";
   
-  let msg = `🌟 *Golden Peacock WhatsApp Integration Connected!* 🌟\n\nIf you see this message, your WhatsApp reminder connection is configured successfully.\n\nEvery day at 06:00 AM, you will receive a summary of all scheduled check-ins and check-outs directly on this chat.`;
+  let msg = `🌟 *Golden Peacock Daily Summary WhatsApp Connected!* 🌟\n\nIf you see this message, your Daily Cron / 6:00 AM Summary WhatsApp connection is configured successfully.\n\nAutomated check-in & stay summaries will arrive here every morning at 06:00 AM.`;
   
   try {
-    // Override standard env parameters temporarily if submitted for test context
-    if (provider) process.env.WHATSAPP_PROVIDER = provider;
-    if (twilioSid) process.env.TWILIO_ACCOUNT_SID = twilioSid;
-    if (twilioToken) process.env.TWILIO_AUTH_TOKEN = twilioToken;
-    if (twilioNumber) process.env.TWILIO_WHATSAPP_NUMBER = twilioNumber;
-    if (metaPhoneId) process.env.META_WHATSAPP_PHONE_NUMBER_ID = metaPhoneId;
-    if (metaToken) process.env.META_WHATSAPP_ACCESS_TOKEN = metaToken;
-
-    const responseData = await sendWhatsAppMessage(recipient, msg);
+    const responseData = await sendWhatsAppMessage(recipient, msg, {
+      provider,
+      twilioSid,
+      twilioToken,
+      twilioNumber,
+      metaPhoneId,
+      metaToken,
+    });
     
     return res.json({
       success: true,
-      message: `Test message sent successfully to ${recipient}!`,
+      message: `Daily summary test message sent successfully to ${recipient}!`,
       apiResponse: responseData
     });
   } catch (err: any) {
     console.error("WhatsApp test send failed:", err);
-    let errorMsg = err.message || "Failed to send WhatsApp message";
-    const details = err.response?.data || {};
-
-    if (err.response?.data?.error) {
-      const metaError = err.response.data.error;
-      const code = metaError.code;
-      const rawMessage = metaError.message || "";
-      errorMsg = `Meta API Error: ${rawMessage}`;
-
-      if (code === 131030) {
-        errorMsg = `WhatsApp 24-Hour Customer Window Rule: Standard text summaries can only be sent if you first send any message to your WhatsApp Business phone number from your phone within the last 24 hours. Please send a message (e.g. "hi") to the number from your WhatsApp app, then try sending again!`;
-      } else if (code === 100 && (rawMessage.includes("param") || rawMessage.includes("phone"))) {
-        errorMsg = `Meta API Parameter Error: Check that the recipient phone number is correct, contains the proper country code (e.g. 91xxxxxxxxxx for India) without '+' or space, and that it has been added to your WhatsApp Sandbox's Allowed Numbers in the Meta Developer Console.`;
-      } else if (code === 190) {
-        errorMsg = `Meta Access Token Expired/Invalid: Your Meta System User Access Token has expired or is invalid. Please generate a new, permanent (never-expiring) token in your Meta Business Settings.`;
-      } else if (code === 200 || rawMessage.includes("permission") || rawMessage.includes("permissions") || rawMessage.includes("system user")) {
-        errorMsg = `Meta Permission Denied: Your System User Access Token lacks permissions. Please go to Meta Business Settings -> System Users -> select your user -> click "Add Assets" -> select "Apps" -> choose your app -> check "Full Control" or "Manage App" and save. Then generate a new token.`;
-      }
-    }
-
     return res.status(500).json({
       success: false,
-      error: errorMsg,
-      details: details
+      error: formatWhatsAppApiError(err),
+      details: err.response?.data || {}
+    });
+  }
+});
+
+// Guest Booking Bill WhatsApp API Connection Test Endpoint (separate from Daily Cron API)
+apiRouter.post("/whatsapp/test-bill", async (req, res) => {
+  const { phone, provider, twilioSid, twilioToken, twilioNumber, metaPhoneId, metaToken } = req.body;
+  const recipient = String(phone || '').trim();
+  if (!recipient) {
+    return res.status(400).json({
+      success: false,
+      error: "Please enter a test recipient WhatsApp number for the Booking Bill API.",
+    });
+  }
+
+  const msg = `✅ *Golden Peacock Guest Booking Bill API Connected!*\n\nThis separate WhatsApp API will automatically send booking confirmations & bills (room type only, no room numbers) to guests when a reservation is saved.\n\nYour Daily Cron / Morning Summary WhatsApp setup remains completely separate.`;
+
+  try {
+    const responseData = await sendWhatsAppBillMessage(recipient, msg, {
+      provider,
+      twilioSid,
+      twilioToken,
+      twilioNumber,
+      metaPhoneId,
+      metaToken,
+    });
+
+    return res.json({
+      success: true,
+      message: `Booking bill test message sent successfully to ${recipient}!`,
+      apiResponse: responseData,
+    });
+  } catch (err: any) {
+    console.error("WhatsApp bill API test send failed:", err);
+    return res.status(500).json({
+      success: false,
+      error: formatWhatsAppApiError(err),
+      details: err.response?.data || {},
+    });
+  }
+});
+
+// Send Booking Confirmation & Bill directly to guest WhatsApp number
+apiRouter.post("/whatsapp/send-booking-bill", async (req, res) => {
+  const bookingId = String(req.body?.booking_id || '').trim();
+  const phoneOverride = String(req.body?.phone || '').trim();
+
+  if (!bookingId) {
+    return res.status(400).json({ success: false, error: "booking_id is required." });
+  }
+
+  try {
+    const supabase = getSupabase();
+    const { data, error } = await supabase
+      .from("bookings")
+      .select("*, rooms (type, price)")
+      .eq("booking_id", bookingId);
+
+    if (error) throw error;
+    if (!data || data.length === 0) {
+      return res.status(404).json({ success: false, error: "Booking not found." });
+    }
+
+    const first = data[0];
+    const targetPhoneRaw = phoneOverride || first.guest_phone || '';
+    const waNumber = formatPhoneForWhatsApp(targetPhoneRaw);
+    if (!waNumber) {
+      return res.status(400).json({
+        success: false,
+        error: "Please enter a valid 10+ digit guest WhatsApp number.",
+      });
+    }
+
+    const billText = await buildReservationBillWhatsAppText({
+      bookingId: first.booking_id || bookingId,
+      guestName: first.guest_name || 'Guest',
+      guestPhone: targetPhoneRaw,
+      checkIn: first.check_in,
+      checkOut: first.check_out,
+      departureTime: first.departure_time || first.check_out_time || '09:30 AM',
+      plan: first.plan || 'Only Room',
+      adults: Number(first.adults) || 1,
+      children: Number(first.children) || 0,
+      advancePayment: Number(first.advance_payment) || 0,
+      rooms: data.map((row: any) => ({
+        type: row.rooms?.type || row.room_type || 'Room',
+        price: Number(row.room_price) || Number(row.rooms?.price) || 0,
+      })),
+    });
+
+    const whatsappLink = `https://wa.me/${waNumber}?text=${encodeURIComponent(billText)}`;
+
+    try {
+      const apiResponse = await sendWhatsAppBillMessage(waNumber, billText);
+      return res.json({
+        success: true,
+        sent: true,
+        to: waNumber,
+        whatsapp_link: whatsappLink,
+        message: `Bill sent successfully to WhatsApp +${waNumber}!`,
+        apiResponse,
+      });
+    } catch (sendErr: any) {
+      return res.status(500).json({
+        success: false,
+        sent: false,
+        to: waNumber,
+        whatsapp_link: whatsappLink,
+        error: formatWhatsAppApiError(sendErr),
+        details: sendErr.response?.data || {},
+      });
+    }
+  } catch (err: any) {
+    console.error("Failed to send booking bill on WhatsApp:", err);
+    return res.status(500).json({
+      success: false,
+      error: err.message || "Failed to send booking bill on WhatsApp.",
     });
   }
 });
@@ -2258,16 +2829,15 @@ apiRouter.post("/whatsapp/send-daily-now", async (req, res) => {
   const targetDateStr = date || new Date(new Date().getTime() + 5.5 * 60 * 60 * 1000).toISOString().split('T')[0];
   
   try {
-    // Override standard env parameters temporarily if submitted for context
-    if (provider) process.env.WHATSAPP_PROVIDER = provider;
-    if (twilioSid) process.env.TWILIO_ACCOUNT_SID = twilioSid;
-    if (twilioToken) process.env.TWILIO_AUTH_TOKEN = twilioToken;
-    if (twilioNumber) process.env.TWILIO_WHATSAPP_NUMBER = twilioNumber;
-    if (metaPhoneId) process.env.META_WHATSAPP_PHONE_NUMBER_ID = metaPhoneId;
-    if (metaToken) process.env.META_WHATSAPP_ACCESS_TOKEN = metaToken;
-
     const messageText = await buildDailyReminderText(targetDateStr);
-    const responseData = await sendWhatsAppMessage(targetPhone, messageText);
+    const responseData = await sendWhatsAppMessage(targetPhone, messageText, {
+      provider,
+      twilioSid,
+      twilioToken,
+      twilioNumber,
+      metaPhoneId,
+      metaToken,
+    });
     
     return res.json({
       success: true,
@@ -2276,30 +2846,10 @@ apiRouter.post("/whatsapp/send-daily-now", async (req, res) => {
     });
   } catch (err: any) {
     console.error("WhatsApp send-daily-now failed:", err);
-    let errorMsg = err.message || "Failed to send daily summary";
-    const details = err.response?.data || {};
-
-    if (err.response?.data?.error) {
-      const metaError = err.response.data.error;
-      const code = metaError.code;
-      const rawMessage = metaError.message || "";
-      errorMsg = `Meta API Error: ${rawMessage}`;
-
-      if (code === 131030) {
-        errorMsg = `WhatsApp 24-Hour Customer Window Rule: Standard text summaries can only be sent if you first send any message to your WhatsApp Business phone number from your phone within the last 24 hours. Please send a message (e.g. "hi") to the number from your WhatsApp app, then try sending again!`;
-      } else if (code === 100 && (rawMessage.includes("param") || rawMessage.includes("phone"))) {
-        errorMsg = `Meta API Parameter Error: Check that the recipient phone number is correct, contains the proper country code (e.g. 91xxxxxxxxxx for India) without '+' or space, and that it has been added to your WhatsApp Sandbox's Allowed Numbers in the Meta Developer Console.`;
-      } else if (code === 190) {
-        errorMsg = `Meta Access Token Expired/Invalid: Your Meta System User Access Token has expired or is invalid. Please generate a new, permanent (never-expiring) token in your Meta Business Settings.`;
-      } else if (code === 200 || rawMessage.includes("permission") || rawMessage.includes("permissions") || rawMessage.includes("system user")) {
-        errorMsg = `Meta Permission Denied: Your System User Access Token lacks permissions. Please go to Meta Business Settings -> System Users -> select your user -> click "Add Assets" -> select "Apps" -> choose your app -> check "Full Control" or "Manage App" and save. Then generate a new token.`;
-      }
-    }
-
     return res.status(500).json({
       success: false,
-      error: errorMsg,
-      details: details
+      error: formatWhatsAppApiError(err),
+      details: err.response?.data || {}
     });
   }
 });

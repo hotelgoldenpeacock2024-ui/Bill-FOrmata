@@ -229,6 +229,15 @@ export default function App() {
     advancePayment: number;
     bookingId: string;
     bookedPrices: Record<number, number>;
+    whatsappStatus?: {
+      attempted: boolean;
+      sent: boolean;
+      configured: boolean;
+      to: string;
+      error?: string;
+      whatsapp_link: string;
+      message_preview: string;
+    };
   } | null>(null);
   const [activeView, setActiveView] = useState<ActiveView>('dashboard');
   const [billingTab, setBillingTab] = useState<'gst' | 'normal'>('gst');
@@ -267,9 +276,9 @@ export default function App() {
   const [aiInputText, setAiInputText] = useState('');
   
   // Reminders Selection Tab State
-  const [activeRemindersTab, setActiveRemindersTab] = useState<'telegram' | 'whatsapp'>('whatsapp');
+  const [activeRemindersTab, setActiveRemindersTab] = useState<'telegram' | 'whatsapp' | 'whatsapp_bill'>('whatsapp');
   
-  // WhatsApp Reminders Configuration States
+  // 1) Daily Cron / Morning Summary WhatsApp Configuration (Existing — kept completely separate)
   const [waPhone, setWaPhone] = useState(localStorage.getItem('wa_phone') || '8777264725');
   const [waProvider, setWaProvider] = useState<'twilio' | 'meta'>((localStorage.getItem('wa_provider') as 'twilio' | 'meta') || 'meta');
   
@@ -279,6 +288,22 @@ export default function App() {
   
   const [waMetaPhoneId, setWaMetaPhoneId] = useState(localStorage.getItem('wa_meta_phone_id') || '');
   const [waMetaToken, setWaMetaToken] = useState(localStorage.getItem('wa_meta_token') || '');
+
+  // 2) Guest Booking Bill Auto-Send WhatsApp Configuration (Completely separate API & sender number)
+  const [waBillProvider, setWaBillProvider] = useState<'twilio' | 'meta'>('meta');
+  const [waBillTestPhone, setWaBillTestPhone] = useState('');
+  const [waBillTwilioSid, setWaBillTwilioSid] = useState('');
+  const [waBillTwilioToken, setWaBillTwilioToken] = useState('');
+  const [waBillTwilioNumber, setWaBillTwilioNumber] = useState('whatsapp:+14155238886');
+  const [waBillMetaPhoneId, setWaBillMetaPhoneId] = useState('');
+  const [waBillMetaToken, setWaBillMetaToken] = useState('');
+  const [waBillSendingTest, setWaBillSendingTest] = useState(false);
+  const [waBillStatusMessage, setWaBillStatusMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  const [waAutoSendBill, setWaAutoSendBill] = useState(true);
+  const [sendBillOnWhatsApp, setSendBillOnWhatsApp] = useState(true);
+  const [waResending, setWaResending] = useState(false);
+  const [waResendFeedback, setWaResendFeedback] = useState<{ type: 'success' | 'error'; text: string; whatsappLink?: string; bookingId?: string } | null>(null);
   
   const [waSendingTest, setWaSendingTest] = useState(false);
   const [waSendingDaily, setWaSendingDaily] = useState(false);
@@ -293,7 +318,7 @@ export default function App() {
     localStorage.setItem('wa_meta_phone_id', waMetaPhoneId);
     localStorage.setItem('wa_meta_token', waMetaToken);
     
-    setWaStatusMessage({ type: 'success', text: 'Saving configurations securely to database...' });
+    setWaStatusMessage({ type: 'success', text: 'Saving Daily Summary WhatsApp settings to database...' });
     try {
       const res = await apiFetch('/api/settings', {
         method: 'POST',
@@ -310,7 +335,7 @@ export default function App() {
       });
       const data = await res.json();
       if (data.success) {
-        setWaStatusMessage({ type: 'success', text: 'WhatsApp configurations saved in database and browser successfully!' });
+        setWaStatusMessage({ type: 'success', text: 'Daily Summary WhatsApp settings saved successfully!' });
       } else {
         setWaStatusMessage({ type: 'error', text: `Saved to browser only. DB error: ${data.error || 'Check server logs.'}` });
       }
@@ -318,6 +343,65 @@ export default function App() {
       setWaStatusMessage({ type: 'error', text: `Saved to browser only. network error: ${err.message}` });
     }
     setTimeout(() => setWaStatusMessage(null), 4000);
+  };
+
+  const handleSaveWaBillSettings = async () => {
+    setWaBillStatusMessage({ type: 'success', text: 'Saving Guest Booking Bill WhatsApp API settings...' });
+    try {
+      const res = await apiFetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          wa_bill_provider: waBillProvider,
+          wa_bill_test_phone: waBillTestPhone,
+          wa_bill_twilio_sid: waBillTwilioSid,
+          wa_bill_twilio_token: waBillTwilioToken,
+          wa_bill_twilio_number: waBillTwilioNumber,
+          wa_bill_meta_phone_id: waBillMetaPhoneId,
+          wa_bill_meta_token: waBillMetaToken,
+          wa_auto_send_bill: String(waAutoSendBill)
+        })
+      });
+      const data = await res.json();
+      if (data.success) {
+        setWaBillStatusMessage({ type: 'success', text: 'Guest Booking Bill WhatsApp API saved separately in database!' });
+      } else {
+        setWaBillStatusMessage({ type: 'error', text: `Failed to save: ${data.error || 'Check server logs.'}` });
+      }
+    } catch (err: any) {
+      setWaBillStatusMessage({ type: 'error', text: `Network error: ${err.message}` });
+    }
+    setTimeout(() => setWaBillStatusMessage(null), 5000);
+  };
+
+  const handleTestWhatsAppBill = async () => {
+    setWaBillSendingTest(true);
+    setWaBillStatusMessage(null);
+    try {
+      const res = await apiFetch('/api/whatsapp/test-bill', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          phone: waBillTestPhone,
+          provider: waBillProvider,
+          twilioSid: waBillTwilioSid,
+          twilioToken: waBillTwilioToken,
+          twilioNumber: waBillTwilioNumber,
+          metaPhoneId: waBillMetaPhoneId,
+          metaToken: waBillMetaToken
+        })
+      });
+      const data = await res.json();
+      if (data.success) {
+        setWaBillStatusMessage({ type: 'success', text: data.message || `Booking Bill API test sent to ${waBillTestPhone}!` });
+      } else {
+        setWaBillStatusMessage({ type: 'error', text: `Connection failed: ${data.error || 'Check details.'}` });
+      }
+    } catch (err: any) {
+      setWaBillStatusMessage({ type: 'error', text: `Error: ${err.message || 'Check network connection.'}` });
+    } finally {
+      setWaBillSendingTest(false);
+    }
   };
 
   const handleTestWhatsApp = async () => {
@@ -708,7 +792,33 @@ export default function App() {
 
   const [allBookings, setAllBookings] = useState<Booking[]>([]);
   const [allBills, setAllBills] = useState<Bill[]>([]);
-  const [guests, setGuests] = useState<{ guest_name: string; booking_count: number; last_stay: string; guest_phone: string; guest_email: string }[]>([]);
+  const [guests, setGuests] = useState<{
+    guest_name: string;
+    booking_count: number;
+    total_stays?: number;
+    last_stay: string;
+    last_check_out?: string;
+    last_room_rate?: number;
+    last_room_type?: string;
+    last_plan?: string;
+    guest_phone: string;
+    guest_email: string;
+    guest_gst?: string;
+    guest_address?: string;
+  }[]>([]);
+  const [phoneLookupLoading, setPhoneLookupLoading] = useState(false);
+  const [phoneLookupResult, setPhoneLookupResult] = useState<{
+    found: boolean;
+    guest: any;
+    stays: any[];
+  } | null>(null);
+  const [showPastStays, setShowPastStays] = useState(false);
+  const [manualPhoneLookupResult, setManualPhoneLookupResult] = useState<{
+    found: boolean;
+    guest: any;
+    stays: any[];
+  } | null>(null);
+  const [manualPhoneLookupLoading, setManualPhoneLookupLoading] = useState(false);
   const [selectedGuest, setSelectedGuest] = useState<string | null>(null);
   const [guestBookings, setGuestBookings] = useState<Booking[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
@@ -1253,27 +1363,343 @@ export default function App() {
     }
   };
 
+  const normalizePhoneDigitsLocal = (phone?: string) => String(phone || '').replace(/\D/g, '');
+
+  const phonesMatchLocal = (storedPhone?: string, queryDigits?: string) => {
+    const stored = normalizePhoneDigitsLocal(storedPhone);
+    const query = normalizePhoneDigitsLocal(queryDigits);
+    if (!stored || !query || query.length < 7) return false;
+    if (stored.length >= 10 && query.length >= 10) {
+      return stored.slice(-10) === query.slice(-10);
+    }
+    return stored.endsWith(query) || stored.includes(query);
+  };
+
+  const formatShortDateDMY = (dateStr?: string) => {
+    if (!dateStr) return '—';
+    const clean = String(dateStr).split('T')[0];
+    const parts = clean.split('-');
+    if (parts.length === 3) return `${parts[2]}-${parts[1]}-${parts[0]}`;
+    return dateStr;
+  };
+
+  const formatLastStayedAgo = (checkInStr?: string) => {
+    if (!checkInStr) return '';
+    const clean = String(checkInStr).split('T')[0];
+    const dt = new Date(`${clean}T00:00:00`);
+    if (isNaN(dt.getTime())) return '';
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const diffDays = Math.round((today.getTime() - dt.getTime()) / 86400000);
+    if (diffDays < 0) return `Upcoming in ${Math.abs(diffDays)}d`;
+    if (diffDays === 0) return 'Today';
+    if (diffDays === 1) return 'Yesterday';
+    if (diffDays < 30) return `${diffDays} days ago`;
+    const months = Math.floor(diffDays / 30);
+    if (months < 12) return `${months} ${months === 1 ? 'month' : 'months'} ago`;
+    const years = Math.floor(diffDays / 365);
+    return `${years} ${years === 1 ? 'year' : 'years'} ago`;
+  };
+
+  const buildLocalPhoneLookup = (rawPhone: string) => {
+    const queryDigits = normalizePhoneDigitsLocal(rawPhone);
+    if (queryDigits.length < 7) return null;
+    const matched = allBookings.filter((b) => phonesMatchLocal(b.guest_phone, queryDigits));
+    if (matched.length === 0) return { found: false, guest: null, stays: [] };
+
+    const staysMap = new Map<string, any>();
+    matched.forEach((b) => {
+      const key = b.booking_id || `ID-${b.id}`;
+      const rate = Number(b.room_price) || 0;
+      const roomType = b.room_type || 'Room';
+      const nights = Math.max(1, calculateNights(b.check_in, b.check_out));
+      const existing = staysMap.get(key);
+      if (!existing) {
+        staysMap.set(key, {
+          booking_id: b.booking_id || String(b.id),
+          guest_name: b.guest_name || '',
+          guest_phone: b.guest_phone || '',
+          guest_email: b.guest_email || '',
+          guest_gst: b.guest_gst || '',
+          guest_address: b.guest_address || '',
+          check_in: b.check_in || '',
+          check_out: b.check_out || '',
+          nights,
+          plan: b.plan || 'Only Room',
+          status: b.status || 'confirmed',
+          rooms_count: 1,
+          room_types: [roomType],
+          room_rate: rate,
+          total_amount: rate * nights,
+        });
+      } else {
+        existing.rooms_count += 1;
+        if (!existing.room_types.includes(roomType)) existing.room_types.push(roomType);
+        existing.total_amount += rate * nights;
+        existing.room_rate = Math.round(existing.total_amount / Math.max(1, existing.rooms_count * existing.nights));
+      }
+    });
+
+    const stays = Array.from(staysMap.values()).sort((a, b) =>
+      String(b.check_in || '').localeCompare(String(a.check_in || ''))
+    );
+    const preferred = stays.find((s) => s.status !== 'cancelled') || stays[0];
+    return {
+      found: true,
+      guest: {
+        guest_name: preferred.guest_name,
+        guest_phone: preferred.guest_phone,
+        guest_email: preferred.guest_email,
+        guest_gst: preferred.guest_gst,
+        guest_address: preferred.guest_address,
+        last_check_in: preferred.check_in,
+        last_check_out: preferred.check_out,
+        last_nights: preferred.nights,
+        last_room_rate: preferred.room_rate,
+        last_room_type: preferred.room_types.join(', '),
+        last_plan: preferred.plan,
+        last_booking_id: preferred.booking_id,
+        total_stays: stays.length,
+      },
+      stays: stays.slice(0, 10).map((s) => ({
+        booking_id: s.booking_id,
+        guest_name: s.guest_name,
+        guest_phone: s.guest_phone,
+        check_in: s.check_in,
+        check_out: s.check_out,
+        nights: s.nights,
+        rooms_count: s.rooms_count,
+        room_type: s.room_types.join(', '),
+        room_rate: s.room_rate,
+        total_amount: Math.round(s.total_amount),
+        plan: s.plan,
+        status: s.status,
+      })),
+    };
+  };
+
+  const applySavedGuestToBookingForm = (g: any, overwriteAll = false) => {
+    if (!g) return;
+    setGuestName((prev) => (overwriteAll || !prev.trim() ? g.guest_name || prev : prev));
+    setGuestEmail((prev) => (overwriteAll || !prev.trim() ? g.guest_email || prev : prev));
+    setGuestGST((prev) => (overwriteAll || !prev.trim() ? g.guest_gst || prev : prev));
+    setGuestAddress((prev) => (overwriteAll || !prev.trim() ? g.guest_address || prev : prev));
+    if (overwriteAll && g.last_plan) {
+      setSelectedPlan(g.last_plan);
+    }
+  };
+
+  const applyLastRateToSelectedRooms = (rate: number) => {
+    const numRate = Number(rate);
+    if (!numRate || numRate <= 0 || selectedRoomIds.length === 0) return;
+    setCustomPrices((prev) => {
+      const next = { ...prev };
+      selectedRoomIds.forEach((id) => {
+        next[id] = numRate;
+      });
+      return next;
+    });
+  };
+
+  const handleResendBookingBillWhatsApp = async (bookingId: string, phone?: string) => {
+    if (!bookingId) return;
+    setWaResending(true);
+    setWaResendFeedback(null);
+    try {
+      const res = await apiFetch('/api/whatsapp/send-booking-bill', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ booking_id: bookingId, phone: phone || undefined })
+      });
+      const data = await res.json();
+      if (data.success && data.sent) {
+        setWaResendFeedback({
+          type: 'success',
+          text: data.message || `Bill sent to WhatsApp +${data.to}!`,
+          whatsappLink: data.whatsapp_link,
+          bookingId
+        });
+        setLastBookingDetails((prev) =>
+          prev && prev.bookingId === bookingId
+            ? {
+                ...prev,
+                whatsappStatus: {
+                  attempted: true,
+                  sent: true,
+                  configured: true,
+                  to: data.to || prev.whatsappStatus?.to || '',
+                  whatsapp_link: data.whatsapp_link || prev.whatsappStatus?.whatsapp_link || '',
+                  message_preview: prev.whatsappStatus?.message_preview || ''
+                }
+              }
+            : prev
+        );
+      } else {
+        setWaResendFeedback({
+          type: 'error',
+          text: data.error || 'Could not send via WhatsApp API. Use the direct WhatsApp link below.',
+          whatsappLink: data.whatsapp_link,
+          bookingId
+        });
+        if (lastBookingDetails && lastBookingDetails.bookingId === bookingId) {
+          setLastBookingDetails((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  whatsappStatus: {
+                    attempted: true,
+                    sent: false,
+                    configured: Boolean(prev.whatsappStatus?.configured),
+                    to: data.to || prev.whatsappStatus?.to || '',
+                    error: data.error || 'Failed to send via WhatsApp API.',
+                    whatsapp_link: data.whatsapp_link || prev.whatsappStatus?.whatsapp_link || '',
+                    message_preview: prev.whatsappStatus?.message_preview || ''
+                  }
+                }
+              : prev
+          );
+        }
+      }
+    } catch (err: any) {
+      setWaResendFeedback({
+        type: 'error',
+        text: `WhatsApp send failed: ${err.message || 'Network error'}`,
+        bookingId
+      });
+    } finally {
+      setWaResending(false);
+    }
+  };
+
+  // Auto-fetch returning guest details when entering phone number in Booking Form
+  useEffect(() => {
+    const digits = normalizePhoneDigitsLocal(guestPhone);
+    if (digits.length < 7) {
+      setPhoneLookupResult(null);
+      setPhoneLookupLoading(false);
+      return;
+    }
+
+    const localMatch = buildLocalPhoneLookup(guestPhone);
+    if (localMatch?.found) {
+      setPhoneLookupResult(localMatch);
+      applySavedGuestToBookingForm(localMatch.guest, false);
+    }
+
+    const timer = setTimeout(async () => {
+      setPhoneLookupLoading(true);
+      try {
+        const res = await apiFetch(`/api/guests/lookup-by-phone?phone=${encodeURIComponent(guestPhone.trim())}`);
+        if (res.ok) {
+          const data = await res.json();
+          if (data && typeof data.found === 'boolean') {
+            setPhoneLookupResult(data);
+            if (data.found && data.guest) {
+              applySavedGuestToBookingForm(data.guest, false);
+            }
+          }
+        }
+      } catch {
+        // Keep localMatch if already found
+      } finally {
+        setPhoneLookupLoading(false);
+      }
+    }, 350);
+
+    return () => clearTimeout(timer);
+  }, [guestPhone]);
+
+  // Auto-fetch returning guest details when entering phone number in Manual Bill modal
+  useEffect(() => {
+    if (!showManualBill) return;
+    const digits = normalizePhoneDigitsLocal(manualBillData.guest_phone);
+    if (digits.length < 7) {
+      setManualPhoneLookupResult(null);
+      setManualPhoneLookupLoading(false);
+      return;
+    }
+
+    const localMatch = buildLocalPhoneLookup(manualBillData.guest_phone);
+    if (localMatch?.found) {
+      setManualPhoneLookupResult(localMatch);
+      setManualBillData((prev) => ({
+        ...prev,
+        guest_name: prev.guest_name.trim() ? prev.guest_name : localMatch.guest.guest_name || prev.guest_name,
+        guest_email: prev.guest_email.trim() ? prev.guest_email : localMatch.guest.guest_email || prev.guest_email,
+        guest_gst: prev.guest_gst.trim() ? prev.guest_gst : localMatch.guest.guest_gst || prev.guest_gst,
+        guest_address: prev.guest_address.trim() ? prev.guest_address : localMatch.guest.guest_address || prev.guest_address,
+      }));
+    }
+
+    const timer = setTimeout(async () => {
+      setManualPhoneLookupLoading(true);
+      try {
+        const res = await apiFetch(`/api/guests/lookup-by-phone?phone=${encodeURIComponent(manualBillData.guest_phone.trim())}`);
+        if (res.ok) {
+          const data = await res.json();
+          if (data && typeof data.found === 'boolean') {
+            setManualPhoneLookupResult(data);
+            if (data.found && data.guest) {
+              setManualBillData((prev) => ({
+                ...prev,
+                guest_name: prev.guest_name.trim() ? prev.guest_name : data.guest.guest_name || prev.guest_name,
+                guest_email: prev.guest_email.trim() ? prev.guest_email : data.guest.guest_email || prev.guest_email,
+                guest_gst: prev.guest_gst.trim() ? prev.guest_gst : data.guest.guest_gst || prev.guest_gst,
+                guest_address: prev.guest_address.trim() ? prev.guest_address : data.guest.guest_address || prev.guest_address,
+              }));
+            }
+          }
+        }
+      } catch {
+        // Keep local match
+      } finally {
+        setManualPhoneLookupLoading(false);
+      }
+    }, 350);
+
+    return () => clearTimeout(timer);
+  }, [manualBillData.guest_phone, showManualBill]);
+
   const deriveGuestsFromBookings = (bookingsList: Booking[]) => {
     const guestMap = new Map<string, any>();
     bookingsList.forEach((b) => {
       if (!b.guest_name) return;
       const existing = guestMap.get(b.guest_name) || {
         booking_count: 0,
-        last_stay: b.check_in,
-        guest_phone: b.guest_phone,
-        guest_email: b.guest_email,
+        booking_ids: new Set<string>(),
+        last_stay: b.check_in || '',
+        last_check_out: b.check_out || '',
+        last_room_rate: Number(b.room_price) || 0,
+        last_room_type: b.room_type || '',
+        last_plan: b.plan || 'Only Room',
+        guest_phone: b.guest_phone || '',
+        guest_email: b.guest_email || '',
+        guest_gst: b.guest_gst || '',
+        guest_address: b.guest_address || '',
       };
+      const isNewer = (b.check_in || '') >= (existing.last_stay || '');
+      if (b.booking_id) existing.booking_ids.add(b.booking_id);
+      else existing.booking_ids.add(`ID-${b.id}`);
       guestMap.set(b.guest_name, {
         guest_name: b.guest_name,
         booking_count: existing.booking_count + 1,
-        last_stay: b.check_in > existing.last_stay ? b.check_in : existing.last_stay,
-        guest_phone: b.check_in >= existing.last_stay ? b.guest_phone : existing.guest_phone,
-        guest_email: b.check_in >= existing.last_stay ? b.guest_email : existing.guest_email,
+        booking_ids: existing.booking_ids,
+        last_stay: isNewer ? b.check_in : existing.last_stay,
+        last_check_out: isNewer ? (b.check_out || existing.last_check_out) : existing.last_check_out,
+        last_room_rate: isNewer && b.room_price ? Number(b.room_price) : existing.last_room_rate,
+        last_room_type: isNewer && b.room_type ? b.room_type : existing.last_room_type,
+        last_plan: isNewer && b.plan ? b.plan : existing.last_plan,
+        guest_phone: isNewer && b.guest_phone ? b.guest_phone : existing.guest_phone,
+        guest_email: isNewer && b.guest_email ? b.guest_email : existing.guest_email,
+        guest_gst: isNewer && b.guest_gst ? b.guest_gst : existing.guest_gst,
+        guest_address: isNewer && b.guest_address ? b.guest_address : existing.guest_address,
       });
     });
-    return Array.from(guestMap.values()).sort((a, b) =>
-      String(b.last_stay || '').localeCompare(String(a.last_stay || ''))
-    );
+    return Array.from(guestMap.values())
+      .map(({ booking_ids, ...rest }) => ({ ...rest, total_stays: booking_ids.size }))
+      .sort((a, b) =>
+        String(b.last_stay || '').localeCompare(String(a.last_stay || ''))
+      );
   };
 
   const applySettingsData = (data: any) => {
@@ -1286,6 +1712,18 @@ export default function App() {
     if (data.wa_twilio_number) setWaTwilioNumber(data.wa_twilio_number);
     if (data.wa_meta_phone_id) setWaMetaPhoneId(data.wa_meta_phone_id);
     if (data.wa_meta_token) setWaMetaToken(data.wa_meta_token);
+    if (data.wa_bill_provider) setWaBillProvider(data.wa_bill_provider);
+    if (data.wa_bill_test_phone !== undefined) setWaBillTestPhone(data.wa_bill_test_phone);
+    if (data.wa_bill_twilio_sid !== undefined) setWaBillTwilioSid(data.wa_bill_twilio_sid);
+    if (data.wa_bill_twilio_token !== undefined) setWaBillTwilioToken(data.wa_bill_twilio_token);
+    if (data.wa_bill_twilio_number) setWaBillTwilioNumber(data.wa_bill_twilio_number);
+    if (data.wa_bill_meta_phone_id !== undefined) setWaBillMetaPhoneId(data.wa_bill_meta_phone_id);
+    if (data.wa_bill_meta_token !== undefined) setWaBillMetaToken(data.wa_bill_meta_token);
+    if (data.wa_auto_send_bill !== undefined) {
+      const enabled = data.wa_auto_send_bill !== 'false';
+      setWaAutoSendBill(enabled);
+      setSendBillOnWhatsApp(enabled);
+    }
     if (data.tg_token) setTgToken(data.tg_token);
     if (data.tg_chat_id) setTgChatId(data.tg_chat_id);
     if (data.tg_forward_to_wa) setTgForwardToWa(data.tg_forward_to_wa === 'true');
@@ -1513,7 +1951,8 @@ export default function App() {
           custom_prices: customPrices,
           advance_payment: parseFloat(advancePayment) || 0,
           guest_gst: guestGST,
-          guest_address: guestAddress
+          guest_address: guestAddress,
+          send_whatsapp: sendBillOnWhatsApp
         })
       });
       const data = await res.json();
@@ -1546,8 +1985,10 @@ export default function App() {
           children,
           advancePayment: parseFloat(advancePayment) || 0,
           bookingId,
-          bookedPrices: { ...customPrices }
+          bookedPrices: { ...customPrices },
+          whatsappStatus: data.whatsapp_status
         });
+        setWaResendFeedback(null);
         setBookingSuccess(true);
         setResult(null);
         setShowReview(false);
@@ -1563,6 +2004,8 @@ export default function App() {
         setAdvancePayment('0');
         setAdults(1);
         setChildren(0);
+        setPhoneLookupResult(null);
+        setShowPastStays(false);
       }
     } catch (error) {
       console.error("Error booking room:", error);
@@ -4324,6 +4767,116 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                             </div>
                           </div>
 
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <div className="space-y-2">
+                              <label className="text-xs font-bold uppercase tracking-wider text-black/40 flex items-center gap-2">
+                                <Phone size={14} /> Phone / WhatsApp Number
+                              </label>
+                              <div className="relative">
+                                <input 
+                                  type="tel" 
+                                  placeholder="e.g. 9876543210"
+                                  value={guestPhone}
+                                  onChange={(e) => setGuestPhone(e.target.value)}
+                                  className="w-full h-12 px-4 pr-10 rounded-xl bg-white border border-primary-light focus:border-primary focus:ring-0 transition-all outline-none shadow-sm font-medium"
+                                />
+                                {phoneLookupLoading && (
+                                  <div className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 border-2 border-primary border-t-transparent rounded-full animate-spin" />
+                                )}
+                              </div>
+                            </div>
+                            <div className="space-y-2">
+                              <label className="text-xs font-bold uppercase tracking-wider text-black/40 flex items-center gap-2">
+                                <Mail size={14} /> Email Address
+                              </label>
+                              <input 
+                                type="email" 
+                                placeholder="guest@example.com"
+                                value={guestEmail}
+                                onChange={(e) => setGuestEmail(e.target.value)}
+                                className="w-full h-12 px-4 rounded-xl bg-white border-primary-light focus:border-primary focus:ring-0 transition-all outline-none shadow-sm"
+                              />
+                            </div>
+                          </div>
+
+                          {phoneLookupResult?.found && phoneLookupResult.guest && (
+                            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 space-y-3 text-left">
+                              <div className="flex flex-wrap items-start justify-between gap-2">
+                                <div className="space-y-0.5">
+                                  <div className="flex items-center gap-2">
+                                    <History size={15} className="text-emerald-700" />
+                                    <p className="text-sm font-bold text-emerald-950">
+                                      Returning Guest: {phoneLookupResult.guest.guest_name}
+                                    </p>
+                                    <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-200/70 text-emerald-900">
+                                      {phoneLookupResult.guest.total_stays} {phoneLookupResult.guest.total_stays === 1 ? 'Stay' : 'Stays'}
+                                    </span>
+                                  </div>
+                                  <p className="text-xs text-emerald-900/80">
+                                    Last Stayed:{' '}
+                                    <span className="font-bold">
+                                      {formatShortDateDMY(phoneLookupResult.guest.last_check_in)} to {formatShortDateDMY(phoneLookupResult.guest.last_check_out)}
+                                    </span>{' '}
+                                    ({phoneLookupResult.guest.last_nights} {phoneLookupResult.guest.last_nights === 1 ? 'night' : 'nights'})
+                                    {formatLastStayedAgo(phoneLookupResult.guest.last_check_in) && (
+                                      <span className="font-semibold text-emerald-700"> · {formatLastStayedAgo(phoneLookupResult.guest.last_check_in)}</span>
+                                    )}
+                                  </p>
+                                  <p className="text-xs text-emerald-900/80">
+                                    Last Room Type: <span className="font-semibold">{phoneLookupResult.guest.last_room_type || 'Room'}</span> · Last Rate:{' '}
+                                    <span className="font-bold">Rs. {phoneLookupResult.guest.last_room_rate}/night</span>
+                                  </p>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  {guestName.trim().toLowerCase() !== String(phoneLookupResult.guest.guest_name || '').trim().toLowerCase() && (
+                                    <button
+                                      type="button"
+                                      onClick={() => applySavedGuestToBookingForm(phoneLookupResult.guest, true)}
+                                      className="px-3 py-1.5 rounded-lg bg-white border border-emerald-300 text-emerald-800 text-[11px] font-bold hover:bg-emerald-100 transition-colors"
+                                    >
+                                      Use Saved Details
+                                    </button>
+                                  )}
+                                  {Number(phoneLookupResult.guest.last_room_rate) > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => applyLastRateToSelectedRooms(Number(phoneLookupResult.guest.last_room_rate))}
+                                      className="px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-[11px] font-bold hover:bg-emerald-800 transition-colors"
+                                    >
+                                      Apply Last Rate (Rs. {phoneLookupResult.guest.last_room_rate})
+                                    </button>
+                                  )}
+                                  {phoneLookupResult.stays?.length > 1 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setShowPastStays((prev) => !prev)}
+                                      className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-emerald-800 hover:bg-emerald-200/50 transition-colors"
+                                    >
+                                      {showPastStays ? 'Hide History' : `View ${phoneLookupResult.stays.length} Stays`}
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+
+                              {showPastStays && phoneLookupResult.stays?.length > 0 && (
+                                <div className="pt-2 border-t border-emerald-200/80 space-y-1.5 max-h-48 overflow-y-auto">
+                                  {phoneLookupResult.stays.map((st: any) => (
+                                    <div key={st.booking_id} className="flex flex-wrap items-center justify-between gap-2 text-xs bg-white/80 rounded-lg px-3 py-2 border border-emerald-100">
+                                      <div>
+                                        <span className="font-bold text-slate-900">{st.guest_name}</span>
+                                        <span className="text-slate-500 ml-2">{formatShortDateDMY(st.check_in)} → {formatShortDateDMY(st.check_out)}</span>
+                                      </div>
+                                      <div className="flex items-center gap-3">
+                                        <span className="text-slate-600">{st.room_type}</span>
+                                        <span className="font-bold text-emerald-800">Rs. {st.room_rate}/n</span>
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
                           <label className="text-xs font-bold uppercase tracking-wider text-black/40 flex items-center gap-2">
                             <User size={14} /> Guest Name
                           </label>
@@ -4334,33 +4887,6 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                             onChange={(e) => setGuestName(e.target.value)}
                             className="w-full h-14 px-6 rounded-2xl bg-white border-primary-light focus:border-primary focus:ring-0 transition-all outline-none shadow-sm"
                           />
-
-                          <div className="grid grid-cols-2 gap-4">
-                            <div className="space-y-2">
-                              <label className="text-xs font-bold uppercase tracking-wider text-black/40 flex items-center gap-2">
-                                <Info size={14} /> Email Address
-                              </label>
-                              <input 
-                                type="email" 
-                                placeholder="guest@example.com"
-                                value={guestEmail}
-                                onChange={(e) => setGuestEmail(e.target.value)}
-                                className="w-full h-12 px-4 rounded-xl bg-white border-primary-light focus:border-primary focus:ring-0 transition-all outline-none shadow-sm"
-                              />
-                            </div>
-                            <div className="space-y-2">
-                              <label className="text-xs font-bold uppercase tracking-wider text-black/40 flex items-center gap-2">
-                                <Info size={14} /> Phone Number
-                              </label>
-                              <input 
-                                type="tel" 
-                                placeholder="+1 234 567 890"
-                                value={guestPhone}
-                                onChange={(e) => setGuestPhone(e.target.value)}
-                                className="w-full h-12 px-4 rounded-xl bg-white border-primary-light focus:border-primary focus:ring-0 transition-all outline-none shadow-sm"
-                              />
-                            </div>
-                          </div>
 
                           <div className="grid grid-cols-2 gap-4">
                             <div className="space-y-2">
@@ -4401,6 +4927,22 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                               className="w-full h-12 px-4 rounded-xl bg-white border-primary-light focus:border-primary focus:ring-0 transition-all outline-none shadow-sm"
                             />
                           </div>
+
+                          <label className="flex items-center gap-3 p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200/80 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={sendBillOnWhatsApp}
+                              onChange={(e) => setSendBillOnWhatsApp(e.target.checked)}
+                              className="w-4 h-4 rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500"
+                            />
+                            <MessageSquare size={16} className="text-emerald-700 shrink-0" />
+                            <div className="text-left">
+                              <p className="text-xs font-bold text-emerald-950">Auto-send booking bill on WhatsApp</p>
+                              <p className="text-[11px] text-emerald-800/80">
+                                Automatically sends confirmation & bill (room type only) when reservation is saved
+                              </p>
+                            </div>
+                          </label>
 
                           <button 
                             onClick={() => setShowReview(true)}
@@ -4513,7 +5055,57 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-10 print:hidden">
+                    {lastBookingDetails.whatsappStatus && (
+                      <div className={`mt-6 rounded-2xl p-4 border text-left print:hidden ${
+                        lastBookingDetails.whatsappStatus.sent
+                          ? 'bg-emerald-500/20 border-emerald-300/40 text-white'
+                          : 'bg-amber-500/20 border-amber-300/40 text-white'
+                      }`}>
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="flex items-start gap-2.5">
+                            <MessageSquare size={18} className="shrink-0 mt-0.5" />
+                            <div>
+                              <p className="text-sm font-bold">
+                                {lastBookingDetails.whatsappStatus.sent
+                                  ? `Bill sent automatically to WhatsApp (+${lastBookingDetails.whatsappStatus.to})`
+                                  : lastBookingDetails.whatsappStatus.to
+                                    ? 'WhatsApp Bill Ready to Send'
+                                    : 'No WhatsApp number provided'}
+                              </p>
+                              {lastBookingDetails.whatsappStatus.error && (
+                                <p className="text-xs text-white/85 mt-0.5">{lastBookingDetails.whatsappStatus.error}</p>
+                              )}
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            {lastBookingDetails.whatsappStatus.whatsapp_link && (
+                              <a
+                                href={lastBookingDetails.whatsappStatus.whatsapp_link}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1.5 transition-colors"
+                              >
+                                <ExternalLink size={14} />
+                                Open in WhatsApp
+                              </a>
+                            )}
+                            {lastBookingDetails.guestPhone && (
+                              <button
+                                type="button"
+                                disabled={waResending}
+                                onClick={() => handleResendBookingBillWhatsApp(lastBookingDetails.bookingId, lastBookingDetails.guestPhone)}
+                                className="px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold flex items-center gap-1.5 transition-colors disabled:opacity-50"
+                              >
+                                <RefreshCw size={14} className={waResending ? 'animate-spin' : ''} />
+                                {waResending ? 'Sending...' : 'Resend API'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-8 print:hidden">
                       <div className="grid grid-cols-2 gap-2">
                         <button 
                           onClick={() => setBookingSuccess(false)}
@@ -4857,18 +5449,27 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                                       >
                                         <Wallet size={11} /> Folio & Payments
                                       </button>
-                                      <button 
-                                        onClick={() => {
-                                          downloadReceiptForBooking(booking, true, undefined, false, true, billDate);
-                                          alert("Bill generated and saved to All Bills history.");
-                                        }}
-                                        className="text-[10px] text-emerald-600 font-bold hover:underline text-left px-3 flex items-center gap-1"
-                                      >
-                                        <FileText size={10} /> Generate Bill
-                                      </button>
-                                    </div>
-                                  )}
-                                </div>
+                                        <button 
+                                          onClick={() => {
+                                            downloadReceiptForBooking(booking, true, undefined, false, true, billDate);
+                                            alert("Bill generated and saved to All Bills history.");
+                                          }}
+                                          className="text-[10px] text-emerald-600 font-bold hover:underline text-left px-3 flex items-center gap-1"
+                                        >
+                                          <FileText size={10} /> Generate Bill
+                                        </button>
+                                        {booking.booking_id && booking.guest_phone && (
+                                          <button
+                                            onClick={() => handleResendBookingBillWhatsApp(booking.booking_id, booking.guest_phone)}
+                                            disabled={waResending}
+                                            className="text-[10px] text-green-700 font-bold hover:underline text-left px-3 flex items-center gap-1 disabled:opacity-50"
+                                          >
+                                            <MessageSquare size={10} /> WhatsApp Bill
+                                          </button>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
                               </td>
                               <td className="px-8 py-6">
                                 {(() => {
@@ -5013,6 +5614,15 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                             >
                               Generate Bill
                             </button>
+                            {booking.booking_id && booking.guest_phone && (
+                              <button
+                                onClick={() => handleResendBookingBillWhatsApp(booking.booking_id, booking.guest_phone)}
+                                disabled={waResending}
+                                className="px-3 py-2 bg-green-50 text-green-700 rounded-lg text-[10px] font-bold uppercase tracking-wider hover:bg-green-100 transition-all disabled:opacity-50 flex items-center gap-1"
+                              >
+                                <MessageSquare size={11} /> WhatsApp Bill
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
@@ -5025,6 +5635,37 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                     <List size={32} />
                   </div>
                   <p className="text-black/40 font-medium">No booking records found.</p>
+                </div>
+              )}
+              {waResendFeedback && (
+                <div className={`mx-6 mb-6 p-4 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-3 ${
+                  waResendFeedback.type === 'success'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-amber-50 border-amber-200 text-amber-900'
+                }`}>
+                  <div className="flex items-center gap-2 font-medium">
+                    <MessageSquare size={15} className="shrink-0" />
+                    <span>{waResendFeedback.text}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {waResendFeedback.whatsappLink && (
+                      <a
+                        href={waResendFeedback.whatsappLink}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-bold hover:bg-emerald-700 transition-colors flex items-center gap-1"
+                      >
+                        <ExternalLink size={12} /> Open WhatsApp
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setWaResendFeedback(null)}
+                      className="p-1 rounded-lg hover:bg-black/5"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -5048,7 +5689,7 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                   <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-black/30" size={18} />
                   <input 
                     type="text" 
-                    placeholder="Search guests..."
+                    placeholder="Search guests by name or phone..."
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     className="w-full h-12 pl-12 pr-6 rounded-xl bg-white border border-black/5 focus:border-primary focus:ring-0 transition-all outline-none shadow-sm"
@@ -5056,7 +5697,13 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                 </div>
                 <div className="bg-white rounded-xl border border-slate-200 overflow-hidden divide-y divide-black/5">
                   {guests
-                    .filter(g => g.guest_name.toLowerCase().includes(searchQuery.toLowerCase()))
+                    .filter(g => {
+                      const q = searchQuery.trim().toLowerCase();
+                      if (!q) return true;
+                      const qDigits = normalizePhoneDigitsLocal(q);
+                      const phoneMatch = qDigits.length >= 3 && normalizePhoneDigitsLocal(g.guest_phone).includes(qDigits);
+                      return g.guest_name.toLowerCase().includes(q) || String(g.guest_phone || '').toLowerCase().includes(q) || phoneMatch;
+                    })
                     .map(guest => (
                       <button
                         key={guest.guest_name}
@@ -5064,22 +5711,33 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                           setSelectedGuest(guest.guest_name);
                           fetchGuestBookings(guest.guest_name);
                         }}
-                        className={`w-full p-6 text-left hover:bg-black/[0.01] transition-colors flex items-center justify-between group ${selectedGuest === guest.guest_name ? 'bg-primary-light/50' : ''}`}
+                        className={`w-full p-5 text-left hover:bg-black/[0.01] transition-colors flex items-center justify-between group ${selectedGuest === guest.guest_name ? 'bg-primary-light/50' : ''}`}
                       >
-                        <div className="flex items-center gap-4">
-                          <div className={`w-12 h-12 rounded-full flex items-center justify-center font-bold text-sm ${selectedGuest === guest.guest_name ? 'bg-primary text-white' : 'bg-primary-light text-primary-text'}`}>
+                        <div className="flex items-center gap-4 min-w-0">
+                          <div className={`w-12 h-12 shrink-0 rounded-full flex items-center justify-center font-bold text-sm ${selectedGuest === guest.guest_name ? 'bg-primary text-white' : 'bg-primary-light text-primary-text'}`}>
                             {guest.guest_name.charAt(0)}
                           </div>
-                          <div>
-                            <p className="font-bold">{guest.guest_name}</p>
-                            <div className="flex flex-col gap-0.5 text-[10px] text-black/40">
-                              <span className="flex items-center gap-1"><Phone size={10} /> {guest.guest_phone}</span>
-                              <span className="flex items-center gap-1"><Mail size={10} /> {guest.guest_email}</span>
-                              <p>{guest.booking_count} {guest.booking_count === 1 ? 'Booking' : 'Bookings'}</p>
+                          <div className="min-w-0">
+                            <p className="font-bold truncate">{guest.guest_name}</p>
+                            <div className="flex flex-col gap-0.5 text-[10px] text-black/50">
+                              <span className="flex items-center gap-1 font-medium text-slate-700"><Phone size={10} /> {guest.guest_phone || 'No phone'}</span>
+                              {guest.last_stay && (
+                                <span className="flex items-center gap-1">
+                                  <Calendar size={10} />
+                                  Last: {formatShortDateDMY(guest.last_stay)}
+                                  {guest.last_check_out ? ` → ${formatShortDateDMY(guest.last_check_out)}` : ''}
+                                </span>
+                              )}
+                              <p className="flex items-center gap-2">
+                                <span>{guest.total_stays || guest.booking_count} {(guest.total_stays || guest.booking_count) === 1 ? 'Stay' : 'Stays'}</span>
+                                {Number(guest.last_room_rate) > 0 && (
+                                  <span className="font-bold text-emerald-700">· Rs. {guest.last_room_rate}/n</span>
+                                )}
+                              </p>
                             </div>
                           </div>
                         </div>
-                        <ArrowRight size={16} className={`text-black/20 group-hover:text-primary transition-all ${selectedGuest === guest.guest_name ? 'translate-x-0 opacity-100' : '-translate-x-2 opacity-0'}`} />
+                        <ArrowRight size={16} className={`text-black/20 shrink-0 group-hover:text-primary transition-all ${selectedGuest === guest.guest_name ? 'translate-x-0 opacity-100' : '-translate-x-2 opacity-0'}`} />
                       </button>
                     ))}
                   {guests.length === 0 && (
@@ -5101,19 +5759,41 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                       exit={{ opacity: 0, x: -20 }}
                       className="space-y-6"
                     >
-                      <div className="bg-white rounded-xl p-6 border border-slate-200 flex items-center justify-between">
+                      <div className="bg-white rounded-xl p-6 border border-slate-200 flex flex-wrap items-center justify-between gap-4">
                         <div className="flex items-center gap-5">
                           <div className="w-16 h-16 rounded-xl bg-primary flex items-center justify-center text-white text-2xl font-semibold">
                             {selectedGuest.charAt(0)}
                           </div>
                           <div>
                             <h3 className="text-2xl font-bold">{selectedGuest}</h3>
-                            <p className="text-black/40">Member since {guestBookings.length > 0 ? new Date(guestBookings[guestBookings.length - 1].check_in).getFullYear() : 'N/A'}</p>
+                            {(() => {
+                              const profile = guests.find((g) => g.guest_name === selectedGuest);
+                              return (
+                                <div className="text-xs text-black/50 space-y-0.5 mt-1">
+                                  <p>
+                                    {profile?.guest_phone ? `${profile.guest_phone} · ` : ''}
+                                    Member since {guestBookings.length > 0 ? new Date(guestBookings[guestBookings.length - 1].check_in).getFullYear() : 'N/A'}
+                                  </p>
+                                  {profile?.last_stay && (
+                                    <p className="text-emerald-800 font-medium">
+                                      Last Stayed: {formatShortDateDMY(profile.last_stay)}
+                                      {profile.last_check_out ? ` to ${formatShortDateDMY(profile.last_check_out)}` : ''}
+                                      {Number(profile.last_room_rate) > 0 ? ` · Rate: Rs. ${profile.last_room_rate}/n` : ''}
+                                    </p>
+                                  )}
+                                </div>
+                              );
+                            })()}
                           </div>
                         </div>
                         <button 
                           onClick={() => {
+                            const profile = guests.find((g) => g.guest_name === selectedGuest);
                             setGuestName(selectedGuest);
+                            if (profile?.guest_phone) setGuestPhone(profile.guest_phone);
+                            if (profile?.guest_email) setGuestEmail(profile.guest_email);
+                            if (profile?.guest_gst) setGuestGST(profile.guest_gst);
+                            if (profile?.guest_address) setGuestAddress(profile.guest_address);
                             setActiveView('availability');
                           }}
                           className="h-12 px-6 bg-black text-white rounded-xl font-bold hover:bg-black/80 transition-all flex items-center gap-2"
@@ -5776,24 +6456,31 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                     <MessageSquare size={24} />
                   </div>
                   <div>
-                    <h3 className="text-xl font-bold text-gray-900">Automated Daily Stays Reminders</h3>
-                    <p className="text-xs text-black/40 mt-0.5">Receive automated summaries of today's check-ins & check-outs directly in your chat app every morning at 6:00 AM IST.</p>
+                    <h3 className="text-xl font-bold text-gray-900">WhatsApp & Telegram Integrations</h3>
+                    <p className="text-xs text-black/40 mt-0.5">Daily 6:00 AM Cron Summaries and Guest Booking Bill Auto-Send use completely separate numbers and API credentials.</p>
                   </div>
                 </div>
-                <div className="flex bg-black/5 p-1 rounded-2xl">
-                  <button
-                    type="button"
-                    onClick={() => setActiveRemindersTab('telegram')}
-                    className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${activeRemindersTab === 'telegram' ? 'bg-white text-indigo-600 shadow-sm' : 'text-gray-500 hover:text-gray-800'}`}
-                  >
-                    🚀 Telegram (Free & Easy)
-                  </button>
+                <div className="flex flex-wrap bg-black/5 p-1 rounded-2xl gap-1">
                   <button
                     type="button"
                     onClick={() => setActiveRemindersTab('whatsapp')}
-                    className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${activeRemindersTab === 'whatsapp' ? 'bg-white text-emerald-600 shadow-sm' : 'text-gray-500 hover:text-gray-800'}`}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all ${activeRemindersTab === 'whatsapp' ? 'bg-white text-emerald-700 shadow-sm' : 'text-gray-500 hover:text-gray-800'}`}
                   >
-                    💬 WhatsApp (Twilio/Meta)
+                    Daily Summary (WhatsApp)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveRemindersTab('whatsapp_bill')}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all ${activeRemindersTab === 'whatsapp_bill' ? 'bg-white text-teal-700 shadow-sm' : 'text-gray-500 hover:text-gray-800'}`}
+                  >
+                    Guest Booking Bill (WhatsApp)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveRemindersTab('telegram')}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all ${activeRemindersTab === 'telegram' ? 'bg-white text-indigo-600 shadow-sm' : 'text-gray-500 hover:text-gray-800'}`}
+                  >
+                    Telegram
                   </button>
                 </div>
               </div>
@@ -5941,6 +6628,181 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                     </div>
                   </div>
                 </>
+              ) : activeRemindersTab === 'whatsapp_bill' ? (
+                <>
+                  {waBillStatusMessage && (
+                    <div className={`p-4 rounded-xl mb-6 text-sm flex items-start gap-2.5 border ${
+                      waBillStatusMessage.type === 'success' 
+                        ? 'bg-emerald-50 border-emerald-100 text-emerald-800' 
+                        : 'bg-rose-50 border-rose-100 text-rose-800'
+                    }`}>
+                      <Info size={18} className="flex-shrink-0 mt-0.5" />
+                      <p className="font-medium leading-relaxed">{waBillStatusMessage.text}</p>
+                    </div>
+                  )}
+
+                  <div className="grid md:grid-cols-2 gap-8 items-start">
+                    <div className="space-y-6">
+                      <div className="space-y-1">
+                        <h4 className="text-xs font-bold uppercase tracking-wider text-teal-800">Guest Booking Bill Auto-Send API (Separate)</h4>
+                        <p className="text-[11px] text-black/50">Used only when saving a reservation or clicking &quot;WhatsApp Bill&quot; on a booking. Never touches your Daily Cron API or number.</p>
+                      </div>
+
+                      <div className="space-y-4">
+                        <label className="flex items-start gap-3 p-4 bg-teal-50/70 rounded-xl border border-teal-200/80 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={waAutoSendBill}
+                            onChange={(e) => {
+                              setWaAutoSendBill(e.target.checked);
+                              setSendBillOnWhatsApp(e.target.checked);
+                            }}
+                            className="w-4 h-4 mt-0.5 rounded border-teal-400 text-teal-600 focus:ring-teal-500"
+                          />
+                          <div>
+                            <p className="text-xs font-bold text-teal-950">
+                              Auto-send booking bill to guest WhatsApp on reservation save
+                            </p>
+                            <p className="text-[11px] text-teal-800/80 mt-0.5">
+                              Sends guest name, phone number, check-in/check-out dates, room type only (no room number), and pricing automatically.
+                            </p>
+                          </div>
+                        </label>
+
+                        <div className="space-y-2">
+                          <label className="text-[10px] font-bold uppercase tracking-widest text-black/40 block">Booking Bill WhatsApp API Provider *</label>
+                          <div className="grid grid-cols-2 gap-3">
+                            <button
+                              type="button"
+                              onClick={() => setWaBillProvider('meta')}
+                              className={`h-12 px-4 rounded-xl border font-bold text-xs flex items-center justify-center gap-2 transition-all ${waBillProvider === 'meta' ? 'bg-teal-700 text-white border-teal-700 shadow-sm' : 'bg-black/5 border-transparent text-gray-700 hover:bg-black/[0.08]'}`}
+                            >
+                              <span>Meta Cloud API</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setWaBillProvider('twilio')}
+                              className={`h-12 px-4 rounded-xl border font-bold text-xs flex items-center justify-center gap-2 transition-all ${waBillProvider === 'twilio' ? 'bg-teal-700 text-white border-teal-700 shadow-sm' : 'bg-black/5 border-transparent text-gray-700 hover:bg-black/[0.08]'}`}
+                            >
+                              <span>Twilio WhatsApp API</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {waBillProvider === 'meta' && (
+                          <div className="space-y-4 p-5 bg-teal-50/40 rounded-2xl border border-teal-100">
+                            <div className="space-y-1">
+                              <span className="text-[10px] font-bold uppercase text-teal-700 bg-teal-100 px-1.5 py-0.5 rounded">Meta Cloud API (Guest Bills)</span>
+                            </div>
+                            <div className="space-y-2">
+                              <label className="text-[10px] font-bold uppercase tracking-widest text-black/40 block">Bill Sender Phone Number ID</label>
+                              <input
+                                type="text"
+                                value={waBillMetaPhoneId}
+                                onChange={(e) => setWaBillMetaPhoneId(e.target.value)}
+                                className="w-full h-11 px-4 rounded-xl bg-white border border-black/10 focus:border-teal-600 outline-none text-xs font-mono"
+                                placeholder="e.g. 104928172821234"
+                              />
+                            </div>
+                            <div className="space-y-2">
+                              <label className="text-[10px] font-bold uppercase tracking-widest text-black/40 block">Bill System User Access Token (Permanent)</label>
+                              <input
+                                type="password"
+                                value={waBillMetaToken}
+                                onChange={(e) => setWaBillMetaToken(e.target.value)}
+                                className="w-full h-11 px-4 rounded-xl bg-white border border-black/10 focus:border-teal-600 outline-none text-xs font-mono"
+                                placeholder="EAAGxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        {waBillProvider === 'twilio' && (
+                          <div className="space-y-4 p-5 bg-teal-50/40 rounded-2xl border border-teal-100">
+                            <div className="space-y-1">
+                              <span className="text-[10px] font-bold uppercase text-red-600 bg-red-100 px-1.5 py-0.5 rounded">Twilio Method (Guest Bills)</span>
+                            </div>
+                            <div className="space-y-2">
+                              <label className="text-[10px] font-bold uppercase tracking-widest text-black/40 block">Twilio Account SID (Bills)</label>
+                              <input
+                                type="text"
+                                value={waBillTwilioSid}
+                                onChange={(e) => setWaBillTwilioSid(e.target.value)}
+                                className="w-full h-11 px-4 rounded-xl bg-white border border-black/10 focus:border-teal-600 outline-none text-xs font-mono"
+                                placeholder="ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                              />
+                            </div>
+                            <div className="space-y-2">
+                              <label className="text-[10px] font-bold uppercase tracking-widest text-black/40 block">Twilio Auth Token (Bills)</label>
+                              <input
+                                type="password"
+                                value={waBillTwilioToken}
+                                onChange={(e) => setWaBillTwilioToken(e.target.value)}
+                                className="w-full h-11 px-4 rounded-xl bg-white border border-black/10 focus:border-teal-600 outline-none text-xs font-mono"
+                                placeholder="Enter auth token"
+                              />
+                            </div>
+                            <div className="space-y-2">
+                              <label className="text-[10px] font-bold uppercase tracking-widest text-black/40 block">Twilio Sender Number (Bills)</label>
+                              <input
+                                type="text"
+                                value={waBillTwilioNumber}
+                                onChange={(e) => setWaBillTwilioNumber(e.target.value)}
+                                className="w-full h-11 px-4 rounded-xl bg-white border border-black/10 focus:border-teal-600 outline-none text-xs font-mono"
+                                placeholder="whatsapp:+14155238886"
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="space-y-2">
+                          <label className="text-[10px] font-bold uppercase tracking-widest text-black/40 block">Test Recipient Number (For Testing Bill API Only)</label>
+                          <input
+                            type="text"
+                            value={waBillTestPhone}
+                            onChange={(e) => setWaBillTestPhone(e.target.value)}
+                            className="w-full h-12 px-4 rounded-xl bg-black/5 border-transparent focus:bg-white focus:border-teal-600 focus:ring-0 transition-all outline-none font-bold"
+                            placeholder="e.g. 9876543210"
+                          />
+                          <p className="text-[10px] text-black/40">Real booking bills are always sent to each guest&apos;s own phone number entered on the booking form.</p>
+                        </div>
+
+                        <div className="pt-2 flex flex-col sm:flex-row gap-3">
+                          <button
+                            type="button"
+                            onClick={handleSaveWaBillSettings}
+                            className="flex-1 h-12 bg-black text-white font-bold rounded-xl text-xs uppercase tracking-wider hover:bg-black/80 transition-all flex items-center justify-center gap-2"
+                          >
+                            <Save size={15} />
+                            <span>Save Bill API Settings</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleTestWhatsAppBill}
+                            disabled={waBillSendingTest || !waBillTestPhone}
+                            className="flex-1 h-12 bg-teal-100 hover:bg-teal-200 text-teal-800 font-bold rounded-xl text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-2 disabled:opacity-50"
+                          >
+                            <Send size={15} className={waBillSendingTest ? 'animate-pulse' : ''} />
+                            <span>{waBillSendingTest ? 'Sending...' : 'Test Bill API'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="space-y-4 bg-teal-50/40 p-6 rounded-2xl border border-teal-100 text-xs text-gray-700 leading-relaxed">
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-teal-900 flex items-center gap-1.5">
+                        <ShieldCheck size={16} className="text-teal-700" />
+                        Completely Separate From Daily Cron Job
+                      </h4>
+                      <ul className="list-disc list-inside space-y-2">
+                        <li><strong>Daily Summary (WhatsApp) tab:</strong> Strictly for your 6:00 AM daily check-in/stay cron reports and your management phone number.</li>
+                        <li><strong>Guest Booking Bill (WhatsApp) tab:</strong> Strictly for sending reservation confirmation &amp; bills to guests automatically when you save a booking.</li>
+                        <li>Both have separate API keys, separate sender phone numbers, and separate test buttons—changing one never affects the other.</li>
+                        <li>Room numbers are never included in guest booking bills (only <strong>Room Type</strong> is shown).</li>
+                      </ul>
+                    </div>
+                  </div>
+                </>
               ) : (
                 <>
                   {waStatusMessage && (
@@ -6062,14 +6924,14 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                           </div>
                         )}
 
-                        <div className="pt-4 flex flex-col sm:flex-row gap-3">
+                        <div className="pt-2 flex flex-col sm:flex-row gap-3">
                           <button
                             type="button"
                             onClick={handleSaveWaSettings}
                             className="flex-1 h-12 bg-black text-white font-bold rounded-xl text-xs uppercase tracking-wider hover:bg-black/80 transition-all flex items-center justify-center gap-2"
                           >
                             <Save size={15} />
-                            <span>Save Local Keys</span>
+                            <span>Save Daily Summary Keys</span>
                           </button>
                           <button
                             type="button"
@@ -6102,7 +6964,7 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                       </h4>
 
                       <div className="space-y-4 text-xs text-gray-700 leading-relaxed">
-                        <p>To enable fully automated, hands-free morning summaries on WhatsApp, follow either of these simple connection setups:</p>
+                        <p>This setup is <strong>only for your 6:00 AM daily cron summary</strong>. To configure guest booking bill auto-sending separately, open the <strong>Guest Booking Bill (WhatsApp)</strong> tab above.</p>
                         
                         <div className="space-y-3">
                           <p className="font-bold text-gray-900 border-b border-gray-200 pb-1">Option A: Connecting with Twilio (Recommended for quick setup)</p>
@@ -6877,12 +7739,18 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                   <div className="grid grid-cols-2 gap-4">
                     <div className="space-y-2">
                       <label className="text-[10px] font-bold uppercase tracking-widest text-black/40">Phone Number</label>
-                      <input 
-                        type="text"
-                        value={manualBillData.guest_phone}
-                        onChange={(e) => setManualBillData({...manualBillData, guest_phone: e.target.value})}
-                        className="w-full h-12 px-4 rounded-xl bg-black/5 border-transparent focus:bg-white focus:border-primary focus:ring-0 transition-all outline-none"
-                      />
+                      <div className="relative">
+                        <input 
+                          type="text"
+                          placeholder="e.g. 9876543210"
+                          value={manualBillData.guest_phone}
+                          onChange={(e) => setManualBillData({...manualBillData, guest_phone: e.target.value})}
+                          className="w-full h-12 px-4 pr-10 rounded-xl bg-black/5 border-transparent focus:bg-white focus:border-primary focus:ring-0 transition-all outline-none"
+                        />
+                        {manualPhoneLookupLoading && (
+                          <div className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 border-2 border-primary border-t-transparent rounded-full animate-spin" />
+                        )}
+                      </div>
                     </div>
                     <div className="space-y-2">
                       <label className="text-[10px] font-bold uppercase tracking-widest text-black/40">Email Address</label>
@@ -6894,6 +7762,32 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                       />
                     </div>
                   </div>
+                  {manualPhoneLookupResult?.found && manualPhoneLookupResult.guest && (
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div>
+                        <span className="font-bold text-emerald-950">{manualPhoneLookupResult.guest.guest_name}</span>
+                        <span className="text-emerald-800 ml-2">
+                          Last stayed: {formatShortDateDMY(manualPhoneLookupResult.guest.last_check_in)} → {formatShortDateDMY(manualPhoneLookupResult.guest.last_check_out)}
+                          {Number(manualPhoneLookupResult.guest.last_room_rate) > 0 && ` · Rs. ${manualPhoneLookupResult.guest.last_room_rate}/n`}
+                        </span>
+                      </div>
+                      {Number(manualPhoneLookupResult.guest.last_room_rate) > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const rate = Number(manualPhoneLookupResult.guest.last_room_rate);
+                            setManualBillData((prev) => ({
+                              ...prev,
+                              rooms: prev.rooms.map((r) => ({ ...r, room_price: rate }))
+                            }));
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-700 text-white text-[11px] font-bold hover:bg-emerald-800 transition-colors"
+                        >
+                          Apply Rs. {manualPhoneLookupResult.guest.last_room_rate}
+                        </button>
+                      )}
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-3 gap-4">
                     <div className="space-y-2">
@@ -7332,7 +8226,22 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                 </div>
               </div>
 
-              <div className="p-8 bg-black/[0.02] border-t border-black/5 flex gap-4">
+              <div className="px-8 pt-4 bg-black/[0.02] border-t border-black/5">
+                <label className="flex items-center gap-3 p-3 rounded-xl bg-emerald-50 border border-emerald-200 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={sendBillOnWhatsApp}
+                    onChange={(e) => setSendBillOnWhatsApp(e.target.checked)}
+                    className="w-4 h-4 rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500"
+                  />
+                  <MessageSquare size={15} className="text-emerald-700 shrink-0" />
+                  <span className="text-xs font-semibold text-emerald-950">
+                    Send bill automatically to guest&apos;s WhatsApp{guestPhone ? ` (${guestPhone})` : ''}
+                  </span>
+                </label>
+              </div>
+
+              <div className="p-8 pt-4 bg-black/[0.02] flex gap-4">
                 <button
                   onClick={() => setShowReview(false)}
                   className="flex-1 h-14 bg-white border border-black/10 text-black rounded-2xl font-bold hover:bg-white/80 transition-all"
