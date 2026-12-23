@@ -2594,48 +2594,144 @@ function formatToDDMMYYYY(dateStr: string): string {
   return dateStr;
 }
 
+function sortRoomNumbers(roomNums: string[]): string[] {
+  return [...roomNums].sort((a, b) =>
+    a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+  );
+}
+
+function getGuestGroupKey(bk: any): string {
+  const normName = String(bk.guest_name || 'Guest').trim().toLowerCase().replace(/\s+/g, ' ');
+  const rawDigits = normalizePhoneDigits(bk.guest_phone);
+  const normPhone = rawDigits.length >= 10 ? rawDigits.slice(-10) : rawDigits;
+  return `${normName}|${normPhone}`;
+}
+
+interface GroupedGuestReminder {
+  guestName: string;
+  guestPhone: string;
+  allRooms: string[];
+  allBilled: boolean;
+  dateGroups: {
+    checkIn: string;
+    checkOut: string;
+    nights: number;
+    rooms: string[];
+  }[];
+}
+
+function groupBookingsByGuest(bookings: any[]): GroupedGuestReminder[] {
+  const map = new Map<string, {
+    guestName: string;
+    guestPhone: string;
+    allRooms: string[];
+    allBilled: boolean;
+    dateMap: Map<string, { checkIn: string; checkOut: string; nights: number; rooms: string[] }>;
+  }>();
+
+  bookings.forEach((bk: any) => {
+    const key = getGuestGroupKey(bk);
+    const roomNum = String(bk.rooms?.room_number || bk.room_number || 'N/A').trim();
+    const checkIn = String(bk.check_in || '');
+    const checkOut = String(bk.check_out || '');
+    const nights = calcNightsServer(checkIn, checkOut);
+    const dateKey = `${checkIn}|${checkOut}`;
+
+    let group = map.get(key);
+    if (!group) {
+      group = {
+        guestName: String(bk.guest_name || 'Guest').trim(),
+        guestPhone: String(bk.guest_phone || '').trim(),
+        allRooms: [],
+        allBilled: true,
+        dateMap: new Map(),
+      };
+      map.set(key, group);
+    }
+
+    if (!group.guestPhone && bk.guest_phone) {
+      group.guestPhone = String(bk.guest_phone).trim();
+    }
+    if (!group.allRooms.includes(roomNum)) {
+      group.allRooms.push(roomNum);
+    }
+    if (!bk.is_billed) {
+      group.allBilled = false;
+    }
+
+    let dateGroup = group.dateMap.get(dateKey);
+    if (!dateGroup) {
+      dateGroup = { checkIn, checkOut, nights, rooms: [] };
+      group.dateMap.set(dateKey, dateGroup);
+    }
+    if (!dateGroup.rooms.includes(roomNum)) {
+      dateGroup.rooms.push(roomNum);
+    }
+  });
+
+  return Array.from(map.values()).map((g) => ({
+    guestName: g.guestName,
+    guestPhone: g.guestPhone,
+    allRooms: sortRoomNumbers(g.allRooms),
+    allBilled: g.allBilled,
+    dateGroups: Array.from(g.dateMap.values())
+      .map((dg) => ({ ...dg, rooms: sortRoomNumbers(dg.rooms) }))
+      .sort((a, b) => a.checkIn.localeCompare(b.checkIn) || a.checkOut.localeCompare(b.checkOut)),
+  }));
+}
+
 async function buildDailyReminderText(targetDateStr: string) {
   const supabase = getSupabase();
   
-  // Fetch check-ins
+  // Fetch confirmed check-ins
   const { data: checkIns } = await supabase
     .from("bookings")
-    .select(`*`)
-    .eq("check_in", targetDateStr);
+    .select(`*, rooms (room_number, type)`)
+    .eq("check_in", targetDateStr)
+    .eq("status", "confirmed");
     
-  // Fetch check-outs
+  // Fetch confirmed check-outs
   const { data: checkOuts } = await supabase
     .from("bookings")
-    .select(`*`)
-    .eq("check_out", targetDateStr);
+    .select(`*, rooms (room_number, type)`)
+    .eq("check_out", targetDateStr)
+    .eq("status", "confirmed");
 
-  // Fetch active ongoing stays (checked in before today, checking out after today)
+  // Fetch confirmed active ongoing stays (checked in before today, checking out after today)
   const { data: activeStays } = await supabase
     .from("bookings")
-    .select(`*`)
+    .select(`*, rooms (room_number, type)`)
     .lt("check_in", targetDateStr)
-    .gt("check_out", targetDateStr);
+    .gt("check_out", targetDateStr)
+    .eq("status", "confirmed");
+
+  const groupedCheckIns = groupBookingsByGuest(checkIns || []);
+  const groupedCheckOuts = groupBookingsByGuest(checkOuts || []);
+  const groupedActiveStays = groupBookingsByGuest(activeStays || []);
+
+  const formatRoomLabel = (rooms: string[]) =>
+    rooms.length > 1 ? `Rooms (${rooms.length}): ${rooms.join(', ')}` : `Room: ${rooms[0]}`;
 
   let body = `🏨 *Golden Peacock Hotel - Daily Stay Summary* 🏨\n`;
   body += `📅 Date: ${formatToDDMMYYYY(targetDateStr)}\n`;
   body += `⏰ Generated: 06:00 AM\n\n`;
 
   body += `🔔 *TODAY'S CHECK-INS* 🔔\n`;
-  if (checkIns && checkIns.length > 0) {
-    checkIns.forEach((bk: any, idx: number) => {
-      const roomNum = bk.room_number || 'N/A';
-      const cleanPhone = bk.guest_phone || 'Not Provided';
-      
-      const d1 = new Date(bk.check_in);
-      const d2 = new Date(bk.check_out);
-      const diffTime = Math.abs(d2.getTime() - d1.getTime());
-      const nights = Math.max(1, Math.ceil(diffTime / (1000 * 60 * 60 * 24)));
-      
-      body += `${idx + 1}. *${bk.guest_name}*\n`;
-      body += `   - Room: ${roomNum}\n`;
-      body += `   - Stay: ${formatToDDMMYYYY(bk.check_in)} to ${formatToDDMMYYYY(bk.check_out)} (${nights} Night${nights > 1 ? 's' : ''})\n`;
+  if (groupedCheckIns.length > 0) {
+    groupedCheckIns.forEach((g, idx) => {
+      const cleanPhone = g.guestPhone || 'Not Provided';
+      body += `${idx + 1}. *${g.guestName}*\n`;
+      if (g.dateGroups.length === 1) {
+        const dg = g.dateGroups[0];
+        body += `   - ${formatRoomLabel(dg.rooms)}\n`;
+        body += `   - Stay: ${formatToDDMMYYYY(dg.checkIn)} to ${formatToDDMMYYYY(dg.checkOut)} (${dg.nights} Night${dg.nights > 1 ? 's' : ''})\n`;
+      } else {
+        g.dateGroups.forEach((dg) => {
+          body += `   - ${formatRoomLabel(dg.rooms)} → ${formatToDDMMYYYY(dg.checkIn)} to ${formatToDDMMYYYY(dg.checkOut)} (${dg.nights} Night${dg.nights > 1 ? 's' : ''})\n`;
+        });
+      }
       body += `   - Phone: ${cleanPhone}\n`;
-      if (bk.is_billed) {
+      if (g.allBilled) {
         body += `   - Billing: Auto-Generated\n`;
       }
       body += `\n`;
@@ -2645,10 +2741,12 @@ async function buildDailyReminderText(targetDateStr: string) {
   }
 
   body += `🔔 *TODAY'S CHECK-OUTS* 🔔\n`;
-  if (checkOuts && checkOuts.length > 0) {
-    checkOuts.forEach((bk: any, idx: number) => {
-      const roomNum = bk.room_number || 'N/A';
-      body += `${idx + 1}. *${bk.guest_name}* (Room ${roomNum}) - Scheduled at 09:30 AM\n`;
+  if (groupedCheckOuts.length > 0) {
+    groupedCheckOuts.forEach((g, idx) => {
+      const roomText = g.allRooms.length > 1
+        ? `Rooms (${g.allRooms.length}): ${g.allRooms.join(', ')}`
+        : `Room ${g.allRooms[0]}`;
+      body += `${idx + 1}. *${g.guestName}* — ${roomText} (09:30 AM)\n`;
     });
     body += `\n`;
   } else {
@@ -2656,10 +2754,23 @@ async function buildDailyReminderText(targetDateStr: string) {
   }
 
   body += `🛌 *ACTIVE ONGOING STAYS* 🛌\n`;
-  if (activeStays && activeStays.length > 0) {
-    activeStays.forEach((bk: any, idx: number) => {
-      const roomNum = bk.room_number || 'N/A';
-      body += `${idx + 1}. *${bk.guest_name}* (Room ${roomNum}) - staying until ${formatToDDMMYYYY(bk.check_out)}\n`;
+  if (groupedActiveStays.length > 0) {
+    groupedActiveStays.forEach((g, idx) => {
+      if (g.dateGroups.length === 1) {
+        const dg = g.dateGroups[0];
+        const roomText = dg.rooms.length > 1
+          ? `Rooms (${dg.rooms.length}): ${dg.rooms.join(', ')}`
+          : `Room ${dg.rooms[0]}`;
+        body += `${idx + 1}. *${g.guestName}* — ${roomText} (${dg.nights} Night${dg.nights > 1 ? 's' : ''}, until ${formatToDDMMYYYY(dg.checkOut)})\n`;
+      } else {
+        body += `${idx + 1}. *${g.guestName}*\n`;
+        g.dateGroups.forEach((dg) => {
+          const roomText = dg.rooms.length > 1
+            ? `Rooms (${dg.rooms.length}): ${dg.rooms.join(', ')}`
+            : `Room ${dg.rooms[0]}`;
+          body += `   - ${roomText} (${dg.nights} Night${dg.nights > 1 ? 's' : ''}, until ${formatToDDMMYYYY(dg.checkOut)})\n`;
+        });
+      }
     });
     body += `\n`;
   } else {
