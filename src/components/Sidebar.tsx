@@ -17,6 +17,7 @@ import {
   Sparkles,
   LayoutGrid,
   Wallet,
+  Package,
 } from 'lucide-react';
 import { ActiveView, ROLE_ALLOWED_VIEWS, StaffUser } from './types';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -84,6 +85,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       items: [
         { id: 'expenses', label: 'Expenses', icon: Wallet },
         { id: 'billing', label: 'Billing Desk', icon: ReceiptText },
+        { id: 'package_bill', label: 'Package Bill', icon: Package },
         { id: 'all_bills', label: 'Invoices & Reports', icon: FileSpreadsheet },
         { id: 'settings', label: 'Settings', icon: Settings },
       ],

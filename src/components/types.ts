@@ -9,6 +9,7 @@ export type ActiveView =
   | 'settings'
   | 'inventory'
   | 'billing'
+  | 'package_bill'
   | 'all_bills'
   | 'expenses'
   | 'ai_chatbot';
@@ -191,6 +192,7 @@ export const ROLE_ALLOWED_VIEWS: Record<StaffRole, ActiveView[]> = {
     'profiles',
     'inventory',
     'billing',
+    'package_bill',
     'all_bills',
     'expenses',
     'settings',
@@ -206,6 +208,7 @@ export const ROLE_ALLOWED_VIEWS: Record<StaffRole, ActiveView[]> = {
     'profiles',
     'inventory',
     'billing',
+    'package_bill',
     'all_bills',
     'expenses',
     'settings',

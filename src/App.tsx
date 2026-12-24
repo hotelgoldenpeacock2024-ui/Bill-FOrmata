@@ -58,7 +58,6 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import html2canvas from 'html2canvas';
 import * as XLSX from 'xlsx';
-import QRCode from 'qrcode';
 import JSZip from 'jszip';
 import { Sidebar } from './components/Sidebar';
 import { OverviewDashboard } from './components/OverviewDashboard';
@@ -70,6 +69,7 @@ import { InvoiceEditorModal } from './components/InvoiceEditorModal';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { HousekeepingStatusMap, HousekeepingView } from './components/HousekeepingView';
 import { ExpensesView } from './components/ExpensesView';
+import { PackageBillView } from './components/PackageBillView';
 import { StaffAuthGate } from './components/StaffAuthGate';
 import { StaffAccessPanel } from './components/StaffAccessPanel';
 import {
@@ -835,7 +835,6 @@ export default function App() {
   const [customPrices, setCustomPrices] = useState<Record<number, number>>({});
   const [selectedBillMonth, setSelectedBillMonth] = useState<string>(getLocalDateString().slice(0, 7));
   const [showManualBill, setShowManualBill] = useState(false);
-  const [manualBillQRCode, setManualBillQRCode] = useState('');
   const [manualBookingId, setManualBookingId] = useState('');
   const [manualInvoiceId, setManualInvoiceId] = useState('');
   const [manualBillData, setManualBillData] = useState({
@@ -1041,25 +1040,9 @@ export default function App() {
     logo_url: '',
     theme: 'emerald',
     gst_number: '',
-    signature_url: '',
     state_code: '19' // Default to West Bengal or similar
   });
   const [updatingSettings, setUpdatingSettings] = useState(false);
-
-  useEffect(() => {
-    if (!showManualBill) return;
-    const nights = calculateNights(manualBillData.check_in, manualBillData.check_out);
-    const subtotal = manualBillData.rooms.reduce((acc, curr) => acc + ((curr.room_price || 0) * nights), 0);
-    const total = Math.round(subtotal);
-    if (total > 0) {
-      const upiUrl = `upi://pay?pa=9836264725@okbizaxis&pn=${encodeURIComponent(hotelSettings.hotel_name || 'Golden Peacock Hotel')}&am=${total}&cu=INR`;
-      QRCode.toDataURL(upiUrl, { margin: 1, width: 160 })
-        .then(url => setManualBillQRCode(url))
-        .catch(err => console.error("Error generating live UPI QR code:", err));
-    } else {
-      setManualBillQRCode('');
-    }
-  }, [manualBillData, showManualBill, hotelSettings.hotel_name]);
 
   useEffect(() => {
     if (showManualBill) {
@@ -1838,7 +1821,7 @@ export default function App() {
     }
   };
 
-  const fetchBootstrap = async () => {
+  const fetchBootstrap = async (attempt = 0) => {
     try {
       const data = await safeFetchJson('/api/bootstrap');
       if (!data || data.rateLimited) return;
@@ -1857,7 +1840,24 @@ export default function App() {
       if (data.settings) applySettingsData(data.settings);
       setDbError(null);
     } catch (error: any) {
-      console.error('Error bootstrapping PMS data:', error.message || error);
+      const message = error?.message || String(error);
+      const isTransientNetworkError =
+        /failed to fetch|networkerror|load failed|fetch failed/i.test(message);
+      if (isTransientNetworkError && attempt < 2 && authTokenRef.current) {
+        await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
+        if (authTokenRef.current) {
+          return fetchBootstrap(attempt + 1);
+        }
+        return;
+      }
+      if (authTokenRef.current) {
+        console.error('Error bootstrapping PMS data:', message);
+        setDbError(
+          isTransientNetworkError
+            ? 'Connection interrupted while loading property data. Please refresh.'
+            : message
+        );
+      }
     }
   };
 
@@ -2257,17 +2257,6 @@ export default function App() {
     }
   };
 
-  const handleSignatureUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setHotelSettings(prev => ({ ...prev, signature_url: reader.result as string }));
-      };
-      reader.readAsDataURL(file);
-    }
-  };
-
   const handleUpdateRoom = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingRoom) return;
@@ -2363,24 +2352,6 @@ export default function App() {
     const subtotal = lastBookedRooms.reduce((acc, curr) => acc + ((lastBookingDetails.bookedPrices[curr.id] || curr.price) * nights), 0);
     const total = subtotal;
     const balance = total - advancePayment;
-    const upiAmount = balance > 0 ? balance : total;
-
-    let qrCodeBase64 = '';
-    if (upiAmount > 0) {
-      try {
-        const upiUrl = `upi://pay?pa=9836264725@okbizaxis&pn=${encodeURIComponent(hotelSettings.hotel_name || 'Golden Peacock Hotel')}&am=${upiAmount}&cu=INR`;
-        qrCodeBase64 = await QRCode.toDataURL(upiUrl, {
-          margin: 1,
-          width: 200,
-          color: {
-            dark: '#000000',
-            light: '#ffffff'
-          }
-        });
-      } catch (err) {
-        console.error("Failed to generate UPI QR code:", err);
-      }
-    }
 
     const doc = new jsPDF();
     
@@ -2503,21 +2474,6 @@ export default function App() {
     doc.text('Balance Due:', 140, finalY + 35);
     doc.text(`Rs. ${balance.toFixed(2)}`, 175, finalY + 35);
 
-    // Draw UPI QR Code on the bottom-left if available
-    if (qrCodeBase64) {
-      doc.addImage(qrCodeBase64, 'PNG', 20, finalY, 30, 30);
-      doc.setFontSize(8);
-      doc.setFont('helvetica', 'bold');
-      doc.setTextColor(50, 50, 50);
-      doc.text('SCAN TO PAY (UPI)', 55, finalY + 8);
-      
-      doc.setFont('helvetica', 'normal');
-      doc.setTextColor(100, 100, 100);
-      doc.text(`Amount: Rs. ${upiAmount}`, 55, finalY + 14);
-      doc.text(`UPI ID: 9836264725@okbizaxis`, 55, finalY + 20);
-      doc.text(`Golden Peacock Hotel`, 55, finalY + 26);
-    }
-
     // Footer
     doc.setFontSize(10);
     doc.setTextColor(150, 150, 150);
@@ -2543,24 +2499,6 @@ export default function App() {
     const subtotal = groupBookings.reduce((acc, curr) => acc + (curr.room_price * nights), 0);
     const total = subtotal;
     const balance = Math.max(0, total - advancePayment);
-    const upiAmount = balance > 0 ? balance : total;
-
-    let qrCodeBase64 = '';
-    if (upiAmount > 0) {
-      try {
-        const upiUrl = `upi://pay?pa=9836264725@okbizaxis&pn=${encodeURIComponent(hotelSettings.hotel_name || 'Golden Peacock Hotel')}&am=${upiAmount}&cu=INR`;
-        qrCodeBase64 = await QRCode.toDataURL(upiUrl, {
-          margin: 1,
-          width: 200,
-          color: {
-            dark: '#000000',
-            light: '#ffffff'
-          }
-        });
-      } catch (err) {
-        console.error("Failed to generate UPI QR code:", err);
-      }
-    }
 
     const doc = new jsPDF();
     
@@ -2681,21 +2619,6 @@ export default function App() {
     doc.text('Balance Due:', 140, finalY + 35);
     doc.text(`Rs. ${balance.toFixed(2)}`, 175, finalY + 35);
 
-    // Draw UPI QR Code on the bottom-left if available
-    if (qrCodeBase64) {
-      doc.addImage(qrCodeBase64, 'PNG', 20, finalY, 30, 30);
-      doc.setFontSize(8);
-      doc.setFont('helvetica', 'bold');
-      doc.setTextColor(50, 50, 50);
-      doc.text('SCAN TO PAY (UPI)', 55, finalY + 8);
-      
-      doc.setFont('helvetica', 'normal');
-      doc.setTextColor(100, 100, 100);
-      doc.text(`Amount: Rs. ${upiAmount}`, 55, finalY + 14);
-      doc.text(`UPI ID: 9836264725@okbizaxis`, 55, finalY + 20);
-      doc.text(`Golden Peacock Hotel`, 55, finalY + 26);
-    }
-
     // Footer
     doc.setFontSize(10);
     doc.setTextColor(150, 150, 150);
@@ -2789,24 +2712,6 @@ export default function App() {
     const subtotal = groupBookings.reduce((acc, curr) => acc + (curr.room_price * nights), 0);
     const total = Math.round(subtotal);
     const balance = Math.round(total - advancePayment);
-    const upiAmount = balance > 0 ? balance : total;
-
-    let qrCodeBase64 = '';
-    if (upiAmount > 0) {
-      try {
-        const upiUrl = `upi://pay?pa=9836264725@okbizaxis&pn=${encodeURIComponent(hotelSettings.hotel_name || 'Golden Peacock Hotel')}&am=${upiAmount}&cu=INR`;
-        qrCodeBase64 = await QRCode.toDataURL(upiUrl, {
-          margin: 1,
-          width: 200,
-          color: {
-            dark: '#000000',
-            light: '#ffffff'
-          }
-        });
-      } catch (err) {
-        console.error("Failed to generate UPI QR code:", err);
-      }
-    }
 
     // Save to DB
     if (!skipSave) {
@@ -2975,21 +2880,6 @@ export default function App() {
     drawRow('Advance Paid:', `Rs. ${advancePayment.toFixed(2)}`, currentY);
     currentY += 7;
     drawRow('BALANCE DUE:', `Rs. ${balance}`, currentY, true);
-
-    // Draw UPI QR Code on the bottom-left if available
-    if (qrCodeBase64) {
-      doc.addImage(qrCodeBase64, 'PNG', 20, finalY, 30, 30);
-      doc.setFontSize(8);
-      doc.setFont('helvetica', 'bold');
-      doc.setTextColor(50, 50, 50);
-      doc.text('SCAN TO PAY (UPI)', 55, finalY + 8);
-      
-      doc.setFont('helvetica', 'normal');
-      doc.setTextColor(100, 100, 100);
-      doc.text(`Amount: Rs. ${upiAmount}`, 55, finalY + 14);
-      doc.text(`UPI ID: 9836264725@okbizaxis`, 55, finalY + 20);
-      doc.text(`Golden Peacock Hotel`, 55, finalY + 26);
-    }
 
     // Footer
     const footerY = 275;
@@ -3444,24 +3334,6 @@ export default function App() {
     const totalWithTax = subtotal + cgstAmount + sgstAmount + igstAmount;
     const grandTotal = Math.round(totalWithTax);
     const roundOff = grandTotal - totalWithTax;
-    const upiAmount = grandTotal;
-
-    let qrCodeBase64 = '';
-    if (upiAmount > 0) {
-      try {
-        const upiUrl = `upi://pay?pa=9836264725@okbizaxis&pn=${encodeURIComponent(hotelSettings.hotel_name || 'Golden Peacock Hotel')}&am=${upiAmount}&cu=INR`;
-        qrCodeBase64 = await QRCode.toDataURL(upiUrl, {
-          margin: 1,
-          width: 200,
-          color: {
-            dark: '#000000',
-            light: '#ffffff'
-          }
-        });
-      } catch (err) {
-        console.error("Failed to generate UPI QR code:", err);
-      }
-    }
 
     // Save to DB
     if (!skipSave) {
@@ -3634,33 +3506,9 @@ export default function App() {
     doc.setFontSize(12);
     drawRow('GRAND TOTAL:', `Rs. ${grandTotal}`, currentY + 2, true);
 
-    // Draw UPI QR Code on the bottom-left if available
-    if (qrCodeBase64) {
-      doc.addImage(qrCodeBase64, 'PNG', 20, finalY, 30, 30);
-      doc.setFontSize(8);
-      doc.setFont('helvetica', 'bold');
-      doc.setTextColor(50, 50, 50);
-      doc.text('SCAN TO PAY (UPI)', 55, finalY + 8);
-      
-      doc.setFont('helvetica', 'normal');
-      doc.setTextColor(100, 100, 100);
-      doc.text(`Amount: Rs. ${upiAmount}`, 55, finalY + 14);
-      doc.text(`UPI ID: 9836264725@okbizaxis`, 55, finalY + 20);
-      doc.text(`Golden Peacock Hotel`, 55, finalY + 26);
-    }
-
-    // Footer & Signature
+    // Footer & Manual Signature Line (no auto-signature or UPI QR)
     const footerY = 260;
-    
-    if (hotelSettings.signature_url) {
-      try {
-        const sigBase64 = await getBase64ImageFromURL(hotelSettings.signature_url);
-        doc.addImage(sigBase64, 'PNG', 150, currentY + 20, 35, 15);
-      } catch (e) {
-        console.error("Signature load error", e);
-      }
-    }
-    
+
     doc.setFontSize(9);
     doc.setFont('helvetica', 'bold');
     doc.text('Authorized Signature', 167.5, currentY + 40, { align: 'center' });
@@ -3861,6 +3709,7 @@ Thank you for choosing ${hotelSettings.hotel_name}!
     profiles: { section: 'Property', title: 'Guest Directory' },
     inventory: { section: 'Property', title: 'Room Inventory' },
     billing: { section: 'Finance', title: 'Billing Desk' },
+    package_bill: { section: 'Finance', title: 'Package Bill' },
     all_bills: { section: 'Finance', title: 'Invoices & Reports' },
     expenses: { section: 'Finance', title: 'Expenses & Daily Ledger' },
     settings: { section: 'Admin', title: 'Settings' },
@@ -6021,6 +5870,14 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                 <Printer size={16} />
                 Normal Bill
               </button>
+              <button
+                type="button"
+                onClick={() => setActiveView('package_bill')}
+                className="px-5 py-2.5 rounded-lg text-sm font-semibold transition-all inline-flex items-center gap-2 text-slate-600 hover:bg-white/60 hover:text-slate-900"
+              >
+                <PackageIcon size={16} />
+                Package Bill
+              </button>
             </div>
 
             {/* Unbilled Stays Generator for the Active Tab */}
@@ -6223,6 +6080,19 @@ Thank you for choosing ${hotelSettings.hotel_name}!
               ? renderPastBillsReportsSection('full')
               : renderPastBillsReportsSection('normal_only')}
           </motion.div>
+        ) : activeView === 'package_bill' ? (
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+          >
+            <PackageBillView
+              hotelSettings={hotelSettings}
+              bookings={allBookings}
+              todayDate={getLocalDateString()}
+              formatDate={formatDateDDMMYYYY}
+              getBase64Image={getBase64ImageFromURL}
+            />
+          </motion.div>
         ) : activeView === 'all_bills' ? (
           <motion.div
             initial={{ opacity: 0, y: 20 }}
@@ -6376,24 +6246,6 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                           type="file" 
                           accept="image/*"
                           onChange={handleLogoUpload}
-                          className="text-[10px] text-black/40 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-[10px] file:font-bold file:bg-primary-light file:text-primary-text hover:file:bg-primary-light/80 cursor-pointer"
-                        />
-                      </div>
-                    </div>
-                    <div className="space-y-2">
-                      <label className="text-[10px] font-bold uppercase tracking-widest text-black/40">Authorized Signature</label>
-                      <div className="flex items-center gap-4">
-                        <div className="w-24 h-12 bg-black/5 rounded-xl flex items-center justify-center overflow-hidden border border-black/5">
-                          {hotelSettings.signature_url ? (
-                            <img src={hotelSettings.signature_url} alt="Signature" className="w-full h-full object-contain" referrerPolicy="no-referrer" />
-                          ) : (
-                            <FileText size={20} className="text-black/20" />
-                          )}
-                        </div>
-                        <input 
-                          type="file" 
-                          accept="image/*"
-                          onChange={handleSignatureUpload}
                           className="text-[10px] text-black/40 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-[10px] file:font-bold file:bg-primary-light file:text-primary-text hover:file:bg-primary-light/80 cursor-pointer"
                         />
                       </div>
@@ -8066,18 +7918,6 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                       </div>
                     ))}
                   </div>
-
-                  {manualBillQRCode && (
-                    <div className="p-4 bg-primary/5 rounded-2xl border border-primary/10 flex items-center gap-4">
-                      <img src={manualBillQRCode} alt="UPI QR Code" className="w-24 h-24 bg-white p-1 rounded-xl shadow-sm border border-primary/10" referrerPolicy="no-referrer" />
-                      <div className="space-y-1">
-                        <div className="text-[10px] font-bold uppercase tracking-widest text-primary">Live Payment Gateway</div>
-                        <div className="text-lg font-bold text-black">Rs. {Math.round(manualBillData.rooms.reduce((acc, curr) => acc + ((curr.room_price || 0) * calculateNights(manualBillData.check_in, manualBillData.check_out)), 0))}</div>
-                        <div className="text-xs font-semibold text-black/60">UPI ID: 9836264725@okbizaxis</div>
-                        <div className="text-[10px] text-black/40">Guests can scan this QR code to pay instantly</div>
-                      </div>
-                    </div>
-                  )}
 
                   <div className="flex flex-col gap-3 pt-4">
                     <div className="flex gap-3">

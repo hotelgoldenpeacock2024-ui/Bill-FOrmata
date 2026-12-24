@@ -1,6 +1,5 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import QRCode from 'qrcode';
 import { PmsBooking, StayFolio } from '../components/types';
 import {
   calculateNightsSafe,
@@ -16,7 +15,6 @@ export interface MoneyReceiptHotelSettings {
   logo_url?: string;
   theme?: string;
   gst_number?: string;
-  signature_url?: string;
   state_code?: string;
 }
 
@@ -150,39 +148,13 @@ export async function generateMoneyReceiptPDF({
     });
   }
 
-  // Generate UPI QR for exact due amount (or skip if settled)
-  let qrCodeBase64 = '';
-  if (summary.balanceDue > 0) {
-    try {
-      const upiUrl = `upi://pay?pa=9836264725@okbizaxis&pn=${encodeURIComponent(
-        hotelSettings.hotel_name || 'Hotel'
-      )}&am=${summary.balanceDue}&cu=INR&tn=${encodeURIComponent(`Money Receipt ${receiptNo}`)}`;
-      qrCodeBase64 = await QRCode.toDataURL(upiUrl, {
-        margin: 1,
-        width: 220,
-        color: { dark: '#0f172a', light: '#ffffff' },
-      });
-    } catch (err) {
-      console.error('Failed to generate Money Receipt UPI QR:', err);
-    }
-  }
-
-  // Preload logo & signature
+  // Preload logo only (no auto-signature or UPI QR code)
   let logoBase64 = '';
   if (hotelSettings.logo_url) {
     try {
       logoBase64 = await getBase64Image(hotelSettings.logo_url);
     } catch (err) {
       console.error('Failed to load logo for Money Receipt:', err);
-    }
-  }
-
-  let signatureBase64 = '';
-  if (hotelSettings.signature_url) {
-    try {
-      signatureBase64 = await getBase64Image(hotelSettings.signature_url);
-    } catch (err) {
-      console.error('Failed to load signature for Money Receipt:', err);
     }
   }
 
@@ -610,43 +582,32 @@ export async function generateMoneyReceiptPDF({
 
   leftY += payLogH + 3.5;
 
-  // Payment Collection & QR Box
-  const qrBoxH = 34;
+  // Payment Mode Collection Box (without UPI QR)
+  const qrBoxH = 26;
   doc.setFillColor(255, 255, 255);
   doc.setDrawColor(203, 213, 225);
   doc.roundedRect(settleLeftX, leftY, settleLeftW, qrBoxH, 1.5, 1.5, 'FD');
 
-  if (qrCodeBase64) {
-    doc.addImage(qrCodeBase64, 'PNG', settleLeftX + 2.5, leftY + 2.5, 29, 29);
+  if (summary.balanceDue > 0) {
     doc.setTextColor(15, 23, 42);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.8);
-    doc.text('SCAN TO PAY DUE (UPI)', settleLeftX + 34, leftY + 7.5);
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.4);
-    doc.setTextColor(71, 85, 105);
-    doc.text(`UPI ID: 9836264725@okbizaxis`, settleLeftX + 34, leftY + 12.5);
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(185, 28, 28);
-    doc.text(`Payable: ${fmtRs(summary.balanceDue, 0)}`, settleLeftX + 34, leftY + 17.5);
-
+    doc.setFontSize(7.9);
+    doc.text('PAYMENT COLLECTION DETAILS', settleLeftX + 4, leftY + 7);
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(51, 65, 85);
-    doc.setFontSize(7.1);
-    doc.text('Payment Mode Collected:', settleLeftX + 34, leftY + 23.5);
-    doc.text('[ ] Cash   [ ] UPI   [ ] Card   [ ] Bank', settleLeftX + 34, leftY + 28.2);
-    doc.text('Ref / Txn No.: ____________________', settleLeftX + 34, leftY + 32.2);
+    doc.setFontSize(7.6);
+    doc.text('Mode:  [ ] Cash   [ ] UPI   [ ] Card   [ ] Bank', settleLeftX + 4, leftY + 14);
+    doc.text('Ref / Txn No.: ________________________________', settleLeftX + 4, leftY + 21);
   } else {
     doc.setTextColor(4, 120, 87);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(9.5);
-    doc.text('ACCOUNT FULLY SETTLED', settleLeftX + 5, leftY + 10);
+    doc.setFontSize(9);
+    doc.text('ACCOUNT FULLY SETTLED', settleLeftX + 4, leftY + 9);
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.8);
+    doc.setFontSize(7.6);
     doc.setTextColor(71, 85, 105);
-    doc.text('All room and extra charges have been paid in full.', settleLeftX + 5, leftY + 16);
-    doc.text('Payment Mode: [ ] Cash   [ ] UPI   [ ] Card   [ ] Bank', settleLeftX + 5, leftY + 23.5);
-    doc.text('Ref / Txn No.: ________________________________', settleLeftX + 5, leftY + 29.5);
+    doc.text('All room and extra charges have been paid in full.', settleLeftX + 4, leftY + 16);
+    doc.text('Mode:  [ ] Cash   [ ] UPI   [ ] Card   [ ] Bank', settleLeftX + 4, leftY + 22);
   }
 
   leftY += qrBoxH;
@@ -813,14 +774,7 @@ export async function generateMoneyReceiptPDF({
   doc.setTextColor(100, 116, 139);
   doc.text(`Date: ${formatDate(isNaN(issueDate.getTime()) ? new Date() : issueDate)}`, margin + 33, sigBaseY + 8.3, { align: 'center' });
 
-  // Right: Authorized Signatory
-  if (signatureBase64) {
-    try {
-      doc.addImage(signatureBase64, 'PNG', pageW - margin - 52, sigBaseY - 15, 36, 14);
-    } catch {
-      // Ignore signature load error
-    }
-  }
+  // Right: Authorized Signatory (blank line for manual signature only)
   doc.line(pageW - margin - 62, sigBaseY, pageW - margin - 4, sigBaseY);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8);

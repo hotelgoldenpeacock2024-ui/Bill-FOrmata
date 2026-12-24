@@ -12,7 +12,10 @@ import {
   Sparkles,
   FileDown,
   Layers,
+  LogIn,
+  LogOut,
 } from 'lucide-react';
+import { CheckInOutLedgerView } from './CheckInOutLedgerView';
 import { FolioLedgerMap, PmsBooking, PmsRoom } from './types';
 import {
   buildDailyRoomGrid,
@@ -58,6 +61,10 @@ export const GridDownloadView: React.FC<GridDownloadViewProps> = ({
   onOpenStayFolio,
   onQuickBookRoom,
 }) => {
+  const [subTab, setSubTab] = useState<'grid' | 'checkins' | 'checkouts'>('grid');
+  const [checkInDate, setCheckInDate] = useState<string>(todayDate);
+  const [checkOutDate, setCheckOutDate] = useState<string>(todayDate);
+
   const [fromDate, setFromDate] = useState<string>(todayDate);
   const [toDate, setToDate] = useState<string>(shiftIsoDate(todayDate, 2));
   const [previewDate, setPreviewDate] = useState<string>(todayDate);
@@ -66,6 +73,26 @@ export const GridDownloadView: React.FC<GridDownloadViewProps> = ({
   const [showPhone, setShowPhone] = useState<boolean>(true);
   const [downloading, setDownloading] = useState<boolean>(false);
   const [lastSavedFile, setLastSavedFile] = useState<string | null>(null);
+
+  const checkInsCount = useMemo(() => {
+    const keys = new Set<string>();
+    bookings.forEach((b) => {
+      if (b.status === 'confirmed' && String(b.check_in || '').split('T')[0] === checkInDate) {
+        keys.add(b.booking_id || String(b.id));
+      }
+    });
+    return keys.size;
+  }, [bookings, checkInDate]);
+
+  const checkOutsCount = useMemo(() => {
+    const keys = new Set<string>();
+    bookings.forEach((b) => {
+      if (b.status === 'confirmed' && String(b.check_out || '').split('T')[0] === checkOutDate) {
+        keys.add(b.booking_id || String(b.id));
+      }
+    });
+    return keys.size;
+  }, [bookings, checkOutDate]);
 
   const rawRangeCount = useMemo(() => {
     if (!fromDate || !toDate) return 0;
@@ -174,6 +201,90 @@ export const GridDownloadView: React.FC<GridDownloadViewProps> = ({
 
   return (
     <div className="space-y-5">
+      {/* Mode Switcher: Floor Grid | Today's Check-Ins | Today's Check-Outs */}
+      <div className="flex flex-wrap items-center gap-2 p-1.5 bg-white border border-slate-200 rounded-xl w-fit print:hidden">
+        <button
+          type="button"
+          onClick={() => setSubTab('grid')}
+          className={`h-9 px-3.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors ${
+            subTab === 'grid'
+              ? 'bg-slate-900 text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+          }`}
+        >
+          <LayoutGrid size={15} />
+          <span>Floor Grid</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('checkins')}
+          className={`h-9 px-3.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors ${
+            subTab === 'checkins'
+              ? 'bg-[#be185d] text-white shadow-xs'
+              : 'text-slate-600 hover:bg-pink-50 hover:text-[#9d174d]'
+          }`}
+        >
+          <LogIn size={15} />
+          <span>Today&apos;s Check-Ins</span>
+          <span
+            className={`px-1.5 py-0.5 rounded-md text-[11px] font-mono font-bold leading-none ${
+              subTab === 'checkins' ? 'bg-white/25 text-white' : 'bg-pink-100 text-[#9d174d]'
+            }`}
+          >
+            {checkInsCount}
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('checkouts')}
+          className={`h-9 px-3.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors ${
+            subTab === 'checkouts'
+              ? 'bg-[#c2410c] text-white shadow-xs'
+              : 'text-slate-600 hover:bg-orange-50 hover:text-[#9a3412]'
+          }`}
+        >
+          <LogOut size={15} />
+          <span>Today&apos;s Check-Outs</span>
+          <span
+            className={`px-1.5 py-0.5 rounded-md text-[11px] font-mono font-bold leading-none ${
+              subTab === 'checkouts' ? 'bg-white/25 text-white' : 'bg-orange-100 text-[#9a3412]'
+            }`}
+          >
+            {checkOutsCount}
+          </span>
+        </button>
+      </div>
+
+      {subTab === 'checkins' ? (
+        <CheckInOutLedgerView
+          kind="checkin"
+          hotelName={hotelName}
+          hotelAddress={hotelAddress}
+          hotelPhone={hotelPhone}
+          rooms={rooms}
+          bookings={bookings}
+          folioLedger={folioLedger}
+          todayDate={todayDate}
+          selectedDate={checkInDate}
+          onChangeDate={setCheckInDate}
+          onOpenStayFolio={onOpenStayFolio}
+        />
+      ) : subTab === 'checkouts' ? (
+        <CheckInOutLedgerView
+          kind="checkout"
+          hotelName={hotelName}
+          hotelAddress={hotelAddress}
+          hotelPhone={hotelPhone}
+          rooms={rooms}
+          bookings={bookings}
+          folioLedger={folioLedger}
+          todayDate={todayDate}
+          selectedDate={checkOutDate}
+          onChangeDate={setCheckOutDate}
+          onOpenStayFolio={onOpenStayFolio}
+        />
+      ) : (
+      <>
       {/* Top Header */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 print:hidden">
         <div>
@@ -637,6 +748,8 @@ export const GridDownloadView: React.FC<GridDownloadViewProps> = ({
       <p className="text-xs text-slate-500 text-center print:hidden">
         Each date exports as a crisp <strong>A4 Landscape (1 Date per Page)</strong> with Ground Floor, First Floor, and Second Floor.
       </p>
+      </>
+      )}
     </div>
   );
 };

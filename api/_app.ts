@@ -664,6 +664,8 @@ apiRouter.use(async (req, res, next) => {
   return next();
 });
 
+const BOOKING_AMENITIES_KEY = 'pms_booking_amenities';
+
 // Fast single round-trip bootstrap endpoint for instant app loading on mobile & Vercel
 apiRouter.get("/bootstrap", async (req, res) => {
   try {
@@ -693,8 +695,16 @@ apiRouter.get("/bootstrap", async (req, res) => {
     if (billsRes.error) throw billsRes.error;
 
     const hkAllowedKeys = new Set(['hotel_name', 'logo_url', 'theme', 'pms_hk_status']);
+    const hasSavedSignature = (settingsRes.data || []).some((curr: any) => curr.key === 'signature_url');
+    if (hasSavedSignature) {
+      try {
+        await supabase.from("settings").delete().eq("key", "signature_url");
+      } catch {
+        // Non-fatal cleanup
+      }
+    }
     const settingsObj = (settingsRes.data || []).reduce((acc: any, curr: any) => {
-      if (curr.key === STAFF_AUTH_KEY || curr.key === SESSION_SECRET_KEY) return acc;
+      if (curr.key === STAFF_AUTH_KEY || curr.key === SESSION_SECRET_KEY || curr.key === 'signature_url') return acc;
       if (isHK && !hkAllowedKeys.has(curr.key)) return acc;
       acc[curr.key] = curr.value;
       return acc;
@@ -752,7 +762,8 @@ apiRouter.get("/bootstrap", async (req, res) => {
       bills: isHK ? [] : billsRes.data || [],
     });
   } catch (err: any) {
-    res.status(500).json({ error: err.message || "Failed to load property data" });
+    console.error("Error in /api/bootstrap:", err?.message || err);
+    res.status(500).json({ error: err?.message || "Failed to load property data" });
   }
 });
 
@@ -819,8 +830,15 @@ apiRouter.get("/settings", async (req, res) => {
     console.log(`Found ${data?.length || 0} settings`);
     const staffUser = (req as any).staffUser;
     const hkAllowedKeys = new Set(['hotel_name', 'logo_url', 'theme', 'pms_hk_status']);
+    if ((data || []).some((curr: any) => curr.key === 'signature_url')) {
+      try {
+        await supabase.from("settings").delete().eq("key", "signature_url");
+      } catch {
+        // Non-fatal cleanup
+      }
+    }
     const settingsObj = (data || []).reduce((acc: any, curr: any) => {
-      if (curr.key === STAFF_AUTH_KEY || curr.key === SESSION_SECRET_KEY) return acc; // Never expose credential hashes or session secret
+      if (curr.key === STAFF_AUTH_KEY || curr.key === SESSION_SECRET_KEY || curr.key === 'signature_url') return acc; // Never expose credential hashes, session secret, or removed signature
       if (staffUser?.role === 'HOUSE_KEEPING' && !hkAllowedKeys.has(curr.key)) return acc;
       acc[curr.key] = curr.value;
       return acc;
@@ -836,14 +854,17 @@ apiRouter.post("/settings", async (req, res) => {
   const settings = req.body;
   try {
     const supabase = getSupabase();
+    // Ensure any legacy signature_url is permanently deleted
+    await supabase.from("settings").delete().eq("key", "signature_url");
     const updates = Object.entries(settings)
-      .filter(([key]) => key !== STAFF_AUTH_KEY && key !== SESSION_SECRET_KEY) // Prevent overwriting auth hashes or session secret via settings
+      .filter(([key]) => key !== STAFF_AUTH_KEY && key !== SESSION_SECRET_KEY && key !== 'signature_url') // Prevent overwriting auth hashes, session secret, or saving signature
       .map(([key, value]) => ({
         key,
         value: String(value)
       }));
 
     if (updates.length === 0) {
+      broadcast({ type: 'SETTINGS_UPDATED' });
       return res.json({ success: true });
     }
 
@@ -1136,8 +1157,6 @@ apiRouter.get("/availability", async (req, res) => {
     res.status(500).json({ error: JSON.stringify(errInfo) });
   }
 });
-
-const BOOKING_AMENITIES_KEY = 'pms_booking_amenities';
 
 async function loadBookingAmenities(supabase: any): Promise<Record<string, { ac_type?: string; geyser_type?: string }>> {
   try {
