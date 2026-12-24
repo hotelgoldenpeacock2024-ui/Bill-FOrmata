@@ -517,10 +517,10 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                           </p>
                           <div className="flex items-center gap-1 mt-1 text-[9px] text-slate-500">
                             <span className="px-1 py-0.2 rounded bg-white/70 border border-slate-200">
-                              {room.ac_type || (stay as any).ac_type || 'Non-AC'}
+                              {(stay as any).ac_type || room.ac_type || 'Non-AC'}
                             </span>
                             <span className="px-1 py-0.2 rounded bg-white/70 border border-slate-200">
-                              {room.geyser_type || (stay as any).geyser_type || 'Non Geyser'}
+                              {(stay as any).geyser_type || room.geyser_type || 'Non Geyser'}
                             </span>
                           </div>
                         </>

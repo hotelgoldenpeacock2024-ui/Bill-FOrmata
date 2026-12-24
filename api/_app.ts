@@ -590,6 +590,7 @@ const PROTECTED_API_PREFIXES = [
   '/bookings',
   '/guests',
   '/bills',
+  '/expenses',
   '/ai/',
   '/whatsapp/',
   '/telegram/',
@@ -627,6 +628,9 @@ apiRouter.use(async (req, res, next) => {
   }
   if ((p === '/bills' || p.startsWith('/bills/')) && method === 'DELETE' && !isMD) {
     return res.status(403).json({ error: "Only Managing Director can delete invoices." });
+  }
+  if (p.startsWith('/expenses/') && method === 'DELETE' && !isMD) {
+    return res.status(403).json({ error: "Only Managing Director can delete expense entries." });
   }
   if (p === '/bookings/retrieve' && !isMD) {
     return res.status(403).json({ error: "Only Managing Director can retrieve deleted bookings." });
@@ -696,6 +700,14 @@ apiRouter.get("/bootstrap", async (req, res) => {
       return acc;
     }, {});
 
+    let amenitiesMap: Record<string, { ac_type?: string; geyser_type?: string }> = {};
+    try {
+      const rawAm = settingsObj[BOOKING_AMENITIES_KEY];
+      if (rawAm) amenitiesMap = JSON.parse(rawAm) || {};
+    } catch {
+      amenitiesMap = {};
+    }
+
     const bookings = (bookingsRes.data || []).map((b: any) => {
       const roomNumber = b.room_number || (b.rooms ? b.rooms.room_number : 'N/A');
       const roomType = b.rooms ? b.rooms.type : 'N/A';
@@ -722,11 +734,14 @@ apiRouter.get("/bootstrap", async (req, res) => {
           advance_payment: 0,
         };
       }
+      const override = amenitiesMap[String(b.id)] || amenitiesMap[String(b.booking_id)] || {};
       return {
         ...b,
         room_number: roomNumber,
         room_type: roomType,
         room_price: b.room_price || (b.rooms ? b.rooms.price : 0),
+        ac_type: override.ac_type || b.ac_type || b.rooms?.ac_type || undefined,
+        geyser_type: override.geyser_type || b.geyser_type || b.rooms?.geyser_type || undefined,
       };
     });
 
@@ -1122,20 +1137,50 @@ apiRouter.get("/availability", async (req, res) => {
   }
 });
 
+const BOOKING_AMENITIES_KEY = 'pms_booking_amenities';
+
+async function loadBookingAmenities(supabase: any): Promise<Record<string, { ac_type?: string; geyser_type?: string }>> {
+  try {
+    const { data, error } = await supabase
+      .from('settings')
+      .select('value')
+      .eq('key', BOOKING_AMENITIES_KEY)
+      .maybeSingle();
+    if (error || !data?.value) return {};
+    const parsed = JSON.parse(data.value);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+async function saveBookingAmenities(
+  supabase: any,
+  map: Record<string, { ac_type?: string; geyser_type?: string }>
+): Promise<void> {
+  const { error } = await supabase
+    .from('settings')
+    .upsert([{ key: BOOKING_AMENITIES_KEY, value: JSON.stringify(map) }], { onConflict: 'key' });
+  if (error) throw error;
+}
+
 apiRouter.get("/bookings", async (req, res) => {
   try {
     const supabase = getSupabase();
-    const { data, error } = await supabase
-      .from("bookings")
-      .select(`
-        *,
-        rooms (
-          room_number,
-          type,
-          price
-        )
-      `)
-      .order("id", { ascending: false });
+    const [{ data, error }, amenitiesMap] = await Promise.all([
+      supabase
+        .from("bookings")
+        .select(`
+          *,
+          rooms (
+            room_number,
+            type,
+            price
+          )
+        `)
+        .order("id", { ascending: false }),
+      loadBookingAmenities(supabase),
+    ]);
 
     if (error) throw error;
 
@@ -1167,11 +1212,14 @@ apiRouter.get("/bookings", async (req, res) => {
           advance_payment: 0,
         };
       }
+      const override = amenitiesMap[String(b.id)] || amenitiesMap[String(b.booking_id)] || {};
       return {
         ...b,
         room_number: roomNumber,
         room_type: roomType,
         room_price: b.room_price || (b.rooms ? b.rooms.price : 0),
+        ac_type: override.ac_type || b.ac_type || b.rooms?.ac_type || undefined,
+        geyser_type: override.geyser_type || b.geyser_type || b.rooms?.geyser_type || undefined,
       };
     });
 
@@ -1457,7 +1505,7 @@ apiRouter.post("/bookings", async (req, res) => {
     if (roomsError) throw roomsError;
 
     const cleanAdvance = Number(advance_payment) || 0;
-    const bookingsToInsert = room_ids.map(id => {
+    const bookingsToInsert = room_ids.map((id, idx) => {
       const room = (rooms || []).find((r: any) => r.id === id);
       const price = (custom_prices && custom_prices[id] !== undefined && custom_prices[id] !== '')
         ? Number(custom_prices[id])
@@ -1482,18 +1530,44 @@ apiRouter.post("/bookings", async (req, res) => {
         room_number: roomNum,
         room_price: price,
         dsda_charge: 0,
-        advance_payment: cleanAdvance,
+        // Store group advance ONCE on the first room row so it is never subtracted per room
+        advance_payment: idx === 0 ? cleanAdvance : 0,
         guest_gst: String(guest_gst || '').trim(),
         guest_address: String(guest_address || '').trim()
       };
     });
 
-    const { error: insertError } = await supabase.from("bookings").insert(bookingsToInsert);
+    const { data: insertedRows, error: insertError } = await supabase
+      .from("bookings")
+      .insert(bookingsToInsert)
+      .select("id, room_id");
     if (insertError) {
       if (insertError.message && insertError.message.includes("column") && insertError.message.includes("does not exist")) {
         throw new Error(`Database schema error: ${insertError.message}. Please run the SQL script in 'update_bookings_schema.sql' in your Supabase SQL Editor to update the bookings table.`);
       }
       throw insertError;
+    }
+
+    // Persist chosen per-room AC / Geyser selection so it survives reloads and can be edited later
+    const reqAcTypes = req.body.room_ac_types;
+    const reqGeyserTypes = req.body.room_geyser_types;
+    if (insertedRows && insertedRows.length > 0 && (reqAcTypes || reqGeyserTypes)) {
+      try {
+        const amMap = await loadBookingAmenities(supabase);
+        insertedRows.forEach((row: any) => {
+          const ac = reqAcTypes?.[row.room_id];
+          const geyser = reqGeyserTypes?.[row.room_id];
+          if (ac || geyser) {
+            amMap[String(row.id)] = {
+              ...(ac ? { ac_type: ac === 'AC' ? 'AC' : 'Non-AC' } : {}),
+              ...(geyser ? { geyser_type: geyser === 'Geyser' ? 'Geyser' : 'Non Geyser' } : {}),
+            };
+          }
+        });
+        await saveBookingAmenities(supabase, amMap);
+      } catch (amErr) {
+        console.warn("Could not persist initial booking amenities:", amErr);
+      }
     }
     
     broadcast({ type: 'BOOKING_UPDATED' });
@@ -1625,16 +1699,95 @@ apiRouter.patch("/bookings/group/:bookingId/cancel", async (req, res) => {
 
 apiRouter.patch("/bookings/group/:bookingId", async (req, res) => {
   const { bookingId } = req.params;
-  const { guest_name, guest_email, guest_phone } = req.body;
+  const { guest_name, guest_email, guest_phone, check_in, check_out, amenities, ac_type, geyser_type } = req.body;
   try {
     const supabase = getSupabase();
-    const { error } = await supabase.from("bookings").update({ 
-      guest_name, 
-      guest_email, 
-      guest_phone 
-    }).eq("booking_id", bookingId);
-    
+
+    // Load current rows for this booking group
+    const { data: groupRows, error: fetchErr } = await supabase
+      .from("bookings")
+      .select("id, room_id, room_number, check_in, check_out, status")
+      .eq("booking_id", bookingId);
+    if (fetchErr) throw fetchErr;
+    if (!groupRows || groupRows.length === 0) {
+      return res.status(404).json({ error: "Booking group not found" });
+    }
+
+    const updatePayload: Record<string, any> = {
+      guest_name: String(guest_name ?? '').trim(),
+      guest_email: String(guest_email ?? '').trim(),
+      guest_phone: String(guest_phone ?? '').trim(),
+    };
+
+    const nextCheckIn = check_in ? String(check_in).split('T')[0] : '';
+    const nextCheckOut = check_out ? String(check_out).split('T')[0] : '';
+
+    if (nextCheckIn || nextCheckOut) {
+      const effectiveIn = nextCheckIn || String(groupRows[0].check_in).split('T')[0];
+      const effectiveOut = nextCheckOut || String(groupRows[0].check_out).split('T')[0];
+
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveIn) || !/^\d{4}-\d{2}-\d{2}$/.test(effectiveOut)) {
+        return res.status(400).json({ error: "Invalid check-in or check-out date format." });
+      }
+      if (effectiveOut <= effectiveIn) {
+        return res.status(400).json({ error: "Check-out date must be after check-in date." });
+      }
+
+      // Check for date conflicts against other confirmed bookings on the same rooms
+      const roomIds = Array.from(new Set(groupRows.map((r: any) => r.room_id).filter(Boolean)));
+      if (roomIds.length > 0) {
+        const { data: overlapping, error: ovErr } = await supabase
+          .from("bookings")
+          .select("id, booking_id, room_id, room_number, guest_name, check_in, check_out")
+          .in("room_id", roomIds)
+          .eq("status", "confirmed")
+          .neq("booking_id", bookingId)
+          .lt("check_in", effectiveOut)
+          .gt("check_out", effectiveIn);
+        if (ovErr) throw ovErr;
+
+        if (overlapping && overlapping.length > 0) {
+          const c = overlapping[0];
+          const conflictRoom = groupRows.find((r: any) => r.room_id === c.room_id)?.room_number || c.room_number || 'room';
+          return res.status(409).json({
+            error: `Room #${conflictRoom} is already booked by ${c.guest_name} (${c.check_in} to ${c.check_out}). Please choose different dates.`,
+          });
+        }
+      }
+
+      updatePayload.check_in = effectiveIn;
+      updatePayload.check_out = effectiveOut;
+    }
+
+    const { error } = await supabase.from("bookings").update(updatePayload).eq("booking_id", bookingId);
     if (error) throw error;
+
+    // Persist per-room (or group-level) AC / Geyser overrides
+    const hasPerRoomAmenities = amenities && typeof amenities === 'object' && Object.keys(amenities).length > 0;
+    const hasGroupAmenities = ac_type !== undefined || geyser_type !== undefined;
+    if (hasPerRoomAmenities || hasGroupAmenities) {
+      const amMap = await loadBookingAmenities(supabase);
+      if (hasPerRoomAmenities) {
+        const validRowIds = new Set(groupRows.map((r: any) => String(r.id)));
+        Object.entries(amenities).forEach(([rowId, val]: [string, any]) => {
+          if (!validRowIds.has(String(rowId)) || !val || typeof val !== 'object') return;
+          const nextEntry: { ac_type?: string; geyser_type?: string } = { ...(amMap[String(rowId)] || {}) };
+          if (val.ac_type === 'AC' || val.ac_type === 'Non-AC') nextEntry.ac_type = val.ac_type;
+          if (val.geyser_type === 'Geyser' || val.geyser_type === 'Non Geyser') nextEntry.geyser_type = val.geyser_type;
+          amMap[String(rowId)] = nextEntry;
+        });
+      } else {
+        const nextEntry: { ac_type?: string; geyser_type?: string } = {};
+        if (ac_type === 'AC' || ac_type === 'Non-AC') nextEntry.ac_type = ac_type;
+        if (geyser_type === 'Geyser' || geyser_type === 'Non Geyser') nextEntry.geyser_type = geyser_type;
+        amMap[String(bookingId)] = nextEntry;
+        groupRows.forEach((r: any) => {
+          amMap[String(r.id)] = { ...(amMap[String(r.id)] || {}), ...nextEntry };
+        });
+      }
+      await saveBookingAmenities(supabase, amMap);
+    }
+
     broadcast({ type: 'BOOKING_UPDATED' });
     res.json({ success: true });
   } catch (error: any) {
@@ -1823,6 +1976,197 @@ apiRouter.delete("/bills", async (req, res) => {
     res.json({ success: true });
   } catch (error: any) {
     const errInfo = handleFirestoreError(error, OperationType.DELETE, "bills");
+    res.status(500).json({ error: JSON.stringify(errInfo) });
+  }
+});
+
+// ==========================================
+// HOTEL EXPENSES & DAILY PURCHASE LEDGER API
+// Stored under settings.pms_expenses for instant persistence without manual migrations
+// ==========================================
+const EXPENSES_SETTINGS_KEY = "pms_expenses";
+
+async function readExpensesLedger(): Promise<any[]> {
+  const supabase = getSupabase();
+  const { data, error } = await supabase
+    .from("settings")
+    .select("value")
+    .eq("key", EXPENSES_SETTINGS_KEY)
+    .maybeSingle();
+
+  if (error) throw error;
+  if (!data?.value) return [];
+  try {
+    const parsed = JSON.parse(data.value);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+async function writeExpensesLedger(items: any[]): Promise<void> {
+  const supabase = getSupabase();
+  const { error } = await supabase
+    .from("settings")
+    .upsert({ key: EXPENSES_SETTINGS_KEY, value: JSON.stringify(items) }, { onConflict: "key" });
+  if (error) throw error;
+}
+
+function sortExpensesDesc(items: any[]): any[] {
+  return [...items].sort((a, b) => {
+    const dateCmp = String(b.date || "").localeCompare(String(a.date || ""));
+    if (dateCmp !== 0) return dateCmp;
+    return String(b.created_at || "").localeCompare(String(a.created_at || ""));
+  });
+}
+
+apiRouter.get("/expenses", async (req, res) => {
+  try {
+    const monthFilter = String(req.query.month || "").trim();
+    const dateFilter = String(req.query.date || "").trim();
+    let list = await readExpensesLedger();
+    if (monthFilter) {
+      list = list.filter((e) => String(e.date || "").startsWith(monthFilter));
+    }
+    if (dateFilter) {
+      list = list.filter((e) => String(e.date || "") === dateFilter);
+    }
+    res.json(sortExpensesDesc(list));
+  } catch (error: any) {
+    const errInfo = handleFirestoreError(error, OperationType.LIST, "expenses");
+    res.status(500).json({ error: JSON.stringify(errInfo) });
+  }
+});
+
+apiRouter.post("/expenses", async (req, res) => {
+  try {
+    const body = req.body || {};
+    const date = String(body.date || "").trim();
+    const category = String(body.category || "Other").trim();
+    const itemName = String(body.item_name || "").trim();
+    const vendor = String(body.vendor || "").trim();
+    const quantity = String(body.quantity || "").trim();
+    const amount = Number(body.amount);
+    const paymentMethod = String(body.payment_method || "Cash").trim();
+    const paymentStatus =
+      body.payment_status === "Pending" || paymentMethod === "Credit (Due)"
+        ? "Pending"
+        : "Paid";
+    const billNumber = String(body.bill_number || "").trim();
+    const notes = String(body.notes || "").trim();
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      return res.status(400).json({ error: "Please enter a valid date (YYYY-MM-DD)." });
+    }
+    if (!itemName) {
+      return res.status(400).json({ error: "Please enter what was purchased or expense description." });
+    }
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return res.status(400).json({ error: "Please enter a valid amount greater than 0." });
+    }
+
+    const staffUser = (req as any).staffUser;
+    const nowIso = new Date().toISOString();
+    const newItem = {
+      id: `exp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      date,
+      category: category || "Other",
+      item_name: itemName.slice(0, 200),
+      vendor: vendor.slice(0, 150),
+      quantity: quantity.slice(0, 60),
+      amount: Math.round(amount * 100) / 100,
+      payment_method: paymentMethod,
+      payment_status: paymentStatus,
+      bill_number: billNumber.slice(0, 80),
+      notes: notes.slice(0, 400),
+      created_at: nowIso,
+      created_by: staffUser?.label || "Staff",
+    };
+
+    const existing = await readExpensesLedger();
+    const updated = sortExpensesDesc([newItem, ...existing]);
+    await writeExpensesLedger(updated);
+    broadcast({ type: "EXPENSES_UPDATED" });
+    res.json({ success: true, item: newItem, expenses: updated });
+  } catch (error: any) {
+    const errInfo = handleFirestoreError(error, OperationType.CREATE, "expenses");
+    res.status(500).json({ error: JSON.stringify(errInfo) });
+  }
+});
+
+apiRouter.patch("/expenses/:id", async (req, res) => {
+  try {
+    const targetId = String(req.params.id || "").trim();
+    const body = req.body || {};
+    const existing = await readExpensesLedger();
+    const idx = existing.findIndex((e) => e.id === targetId);
+    if (idx === -1) {
+      return res.status(404).json({ error: "Expense entry not found." });
+    }
+
+    const prev = existing[idx];
+    const nextDate = body.date !== undefined ? String(body.date).trim() : prev.date;
+    const nextItemName = body.item_name !== undefined ? String(body.item_name).trim() : prev.item_name;
+    const nextAmount = body.amount !== undefined ? Number(body.amount) : Number(prev.amount);
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) {
+      return res.status(400).json({ error: "Please enter a valid date (YYYY-MM-DD)." });
+    }
+    if (!nextItemName) {
+      return res.status(400).json({ error: "Expense description cannot be empty." });
+    }
+    if (!Number.isFinite(nextAmount) || nextAmount <= 0) {
+      return res.status(400).json({ error: "Please enter a valid amount greater than 0." });
+    }
+
+    const nextPaymentMethod =
+      body.payment_method !== undefined ? String(body.payment_method).trim() : prev.payment_method;
+    const nextPaymentStatus =
+      body.payment_status !== undefined
+        ? body.payment_status === "Pending" ? "Pending" : "Paid"
+        : prev.payment_status;
+
+    const updatedItem = {
+      ...prev,
+      date: nextDate,
+      category: body.category !== undefined ? String(body.category).trim() || "Other" : prev.category,
+      item_name: nextItemName.slice(0, 200),
+      vendor: body.vendor !== undefined ? String(body.vendor).trim().slice(0, 150) : prev.vendor,
+      quantity: body.quantity !== undefined ? String(body.quantity).trim().slice(0, 60) : prev.quantity,
+      amount: Math.round(nextAmount * 100) / 100,
+      payment_method: nextPaymentMethod,
+      payment_status: nextPaymentStatus,
+      bill_number: body.bill_number !== undefined ? String(body.bill_number).trim().slice(0, 80) : prev.bill_number,
+      notes: body.notes !== undefined ? String(body.notes).trim().slice(0, 400) : prev.notes,
+      updated_at: new Date().toISOString(),
+    };
+
+    const updated = [...existing];
+    updated[idx] = updatedItem;
+    const sorted = sortExpensesDesc(updated);
+    await writeExpensesLedger(sorted);
+    broadcast({ type: "EXPENSES_UPDATED" });
+    res.json({ success: true, item: updatedItem, expenses: sorted });
+  } catch (error: any) {
+    const errInfo = handleFirestoreError(error, OperationType.UPDATE, "expenses");
+    res.status(500).json({ error: JSON.stringify(errInfo) });
+  }
+});
+
+apiRouter.delete("/expenses/:id", async (req, res) => {
+  try {
+    const targetId = String(req.params.id || "").trim();
+    const existing = await readExpensesLedger();
+    const filtered = existing.filter((e) => e.id !== targetId);
+    if (filtered.length === existing.length) {
+      return res.status(404).json({ error: "Expense entry not found." });
+    }
+    const sorted = sortExpensesDesc(filtered);
+    await writeExpensesLedger(sorted);
+    broadcast({ type: "EXPENSES_UPDATED" });
+    res.json({ success: true, expenses: sorted });
+  } catch (error: any) {
+    const errInfo = handleFirestoreError(error, OperationType.DELETE, "expenses");
     res.status(500).json({ error: JSON.stringify(errInfo) });
   }
 });
@@ -2145,7 +2489,8 @@ Default bill_type to 'GST' if GSTIN is present or mentioned, otherwise 'GST' if 
 
       const bookingId = `BK-${Date.now()}-${Math.random().toString(36).substr(2, 5).toUpperCase()}`;
 
-      const bookingsToInsert = finalRoomsData.map(r => ({
+      const aiCleanAdvance = Number(details.advance_payment) || 0;
+      const bookingsToInsert = finalRoomsData.map((r, idx) => ({
         booking_id: bookingId,
         room_id: r.room_id,
         check_in: checkIn,
@@ -2163,7 +2508,7 @@ Default bill_type to 'GST' if GSTIN is present or mentioned, otherwise 'GST' if 
         room_number: r.room_number,
         room_price: r.room_price,
         dsda_charge: 0,
-        advance_payment: Number(details.advance_payment) || 0,
+        advance_payment: idx === 0 ? aiCleanAdvance : 0,
         guest_gst: details.guest_gst || "",
         guest_address: details.guest_address || "",
         is_billed: true
@@ -2893,7 +3238,14 @@ apiRouter.post("/whatsapp/send-booking-bill", async (req, res) => {
       plan: first.plan || 'Only Room',
       adults: Number(first.adults) || 1,
       children: Number(first.children) || 0,
-      advancePayment: Number(first.advance_payment) || 0,
+      advancePayment: (() => {
+        const vals = data.map((row: any) => Number(row.advance_payment) || 0).filter((v: number) => v > 0);
+        if (vals.length === 0) return 0;
+        if (data.length > 1 && vals.length === data.length && vals.every((v: number) => v === vals[0])) {
+          return vals[0];
+        }
+        return vals.reduce((sum: number, v: number) => sum + v, 0);
+      })(),
       rooms: data.map((row: any) => ({
         type: row.rooms?.type || row.room_type || 'Room',
         price: Number(row.room_price) || Number(row.rooms?.price) || 0,

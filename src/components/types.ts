@@ -10,6 +10,7 @@ export type ActiveView =
   | 'inventory'
   | 'billing'
   | 'all_bills'
+  | 'expenses'
   | 'ai_chatbot';
 
 export interface PmsRoom {
@@ -135,6 +136,49 @@ export interface StaffRoleInfo {
   managedByEnv?: boolean;
 }
 
+export type ExpenseCategory =
+  | 'Electricity Bill'
+  | 'Laundry'
+  | 'Groceries & Kitchen'
+  | 'Vegetables & Milk'
+  | 'Gas Cylinder / LPG'
+  | 'Housekeeping & Cleaning'
+  | 'Guest Toiletries & Amenities'
+  | 'Water & Drinking Water'
+  | 'Staff Salary & Advance'
+  | 'Maintenance & Repairs'
+  | 'Internet / Wi-Fi & Cable'
+  | 'Diesel / Generator Fuel'
+  | 'Stationery & Printing'
+  | 'Transport & Conveyance'
+  | 'Marketing & OTA Commission'
+  | 'Taxes, License & Insurance'
+  | 'Other';
+
+export type ExpensePaymentMethod =
+  | 'Cash'
+  | 'UPI'
+  | 'Bank Transfer'
+  | 'Card'
+  | 'Credit (Due)';
+
+export interface ExpenseItem {
+  id: string;
+  date: string; // YYYY-MM-DD
+  category: ExpenseCategory;
+  item_name: string;
+  vendor: string;
+  quantity?: string;
+  amount: number;
+  payment_method: ExpensePaymentMethod;
+  payment_status: 'Paid' | 'Pending';
+  bill_number?: string;
+  notes?: string;
+  created_at: string;
+  created_by?: string;
+  updated_at?: string;
+}
+
 export const ROLE_ALLOWED_VIEWS: Record<StaffRole, ActiveView[]> = {
   MANAGING_DIRECTOR: [
     'dashboard',
@@ -148,6 +192,7 @@ export const ROLE_ALLOWED_VIEWS: Record<StaffRole, ActiveView[]> = {
     'inventory',
     'billing',
     'all_bills',
+    'expenses',
     'settings',
   ],
   FRONT_OFFICE_MANAGER: [
@@ -162,6 +207,7 @@ export const ROLE_ALLOWED_VIEWS: Record<StaffRole, ActiveView[]> = {
     'inventory',
     'billing',
     'all_bills',
+    'expenses',
     'settings',
   ],
   HOUSE_KEEPING: ['housekeeping'],

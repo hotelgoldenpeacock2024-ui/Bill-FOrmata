@@ -19,6 +19,12 @@ interface StayFolioDrawerProps {
   onSaveFolio: (bookingKey: string, nextFolio: StayFolio) => Promise<void>;
   onGenerateNormalBill: (leadBooking: PmsBooking, group: PmsBooking[], folio?: StayFolio) => void;
   onGenerateGstBill: (leadBooking: PmsBooking, group: PmsBooking[], folio?: StayFolio) => void;
+  onGenerateMoneyReceipt: (
+    leadBooking: PmsBooking,
+    group: PmsBooking[],
+    folio: StayFolio | undefined,
+    mode: 'GST' | 'Normal'
+  ) => void;
   onEditGuest: (booking: PmsBooking) => void;
 }
 
@@ -44,6 +50,7 @@ export const StayFolioDrawer: React.FC<StayFolioDrawerProps> = ({
   onSaveFolio,
   onGenerateNormalBill,
   onGenerateGstBill,
+  onGenerateMoneyReceipt,
   onEditGuest,
 }) => {
   const lead = groupBookings[0];
@@ -276,6 +283,9 @@ export const StayFolioDrawer: React.FC<StayFolioDrawerProps> = ({
                           </p>
                           <p className="text-xs text-slate-500 font-mono tabular-nums">
                             {formatINR(Number(b.room_price) || 0, 0)} × {nights} {nights === 1 ? 'night' : 'nights'} · {b.plan}
+                          </p>
+                          <p className="text-[11px] font-semibold text-slate-600 mt-0.5">
+                            {b.ac_type || 'Non-AC'} · {b.geyser_type || 'Non Geyser'}
                           </p>
                         </div>
                         <span className="font-mono text-sm font-semibold text-slate-900 tabular-nums">
@@ -576,20 +586,30 @@ export const StayFolioDrawer: React.FC<StayFolioDrawerProps> = ({
         </div>
 
         {/* Footer Billing Actions */}
-        <div className="px-5 sm:px-6 py-4 border-t border-slate-200 bg-white flex items-center gap-2.5 shrink-0">
+        <div className="px-5 sm:px-6 py-3.5 border-t border-slate-200 bg-white space-y-2 shrink-0">
+          <div className="flex items-center gap-2.5">
+            <button
+              onClick={() => onGenerateNormalBill(lead, groupBookings, folio)}
+              className="flex-1 h-10 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
+            >
+              <Printer size={15} />
+              Normal Bill
+            </button>
+            <button
+              onClick={() => onGenerateGstBill(lead, groupBookings, folio)}
+              className="flex-1 h-10 rounded-lg bg-primary hover:bg-primary-hover text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
+            >
+              <FileText size={15} />
+              GST Bill
+            </button>
+          </div>
           <button
-            onClick={() => onGenerateNormalBill(lead, groupBookings, folio)}
-            className="flex-1 h-11 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
+            onClick={() => onGenerateMoneyReceipt(lead, groupBookings, folio, billPreviewMode)}
+            className="w-full h-10 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
           >
-            <Printer size={15} />
-            Normal Bill
-          </button>
-          <button
-            onClick={() => onGenerateGstBill(lead, groupBookings, folio)}
-            className="flex-1 h-11 rounded-lg bg-primary hover:bg-primary-hover text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
-          >
-            <FileText size={15} />
-            GST Bill
+            <Receipt size={15} />
+            Money Receipt ({billPreviewMode})
+            {summary.balanceDue > 0 ? ` · Due ${formatINR(summary.balanceDue, 0)}` : ' · Paid'}
           </button>
         </div>
       </div>

@@ -50,7 +50,8 @@ import {
   Menu,
   Pencil,
   Wallet,
-  LogOut
+  LogOut,
+  Receipt
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import jsPDF from 'jspdf';
@@ -68,16 +69,19 @@ import { StayFolioDrawer } from './components/StayFolioDrawer';
 import { InvoiceEditorModal } from './components/InvoiceEditorModal';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { HousekeepingStatusMap, HousekeepingView } from './components/HousekeepingView';
+import { ExpensesView } from './components/ExpensesView';
 import { StaffAuthGate } from './components/StaffAuthGate';
 import { StaffAccessPanel } from './components/StaffAccessPanel';
 import {
   ActiveView,
+  ExpenseItem,
   FolioLedgerMap,
   ROLE_ALLOWED_VIEWS,
   StaffUser,
   StayFolio,
 } from './components/types';
-import { computeGroupFolioSummary, formatINR } from './utils/gst';
+import { computeGroupFolioSummary, formatINR, getGroupAdvancePayment } from './utils/gst';
+import { generateMoneyReceiptPDF } from './utils/moneyReceiptPdf';
 import { apiFetch, setApiAuthToken, setApiUnauthorizedHandler } from './utils/apiFetch';
 
 const getBase64ImageFromURL = (url: string): Promise<string> => {
@@ -792,6 +796,7 @@ export default function App() {
 
   const [allBookings, setAllBookings] = useState<Booking[]>([]);
   const [allBills, setAllBills] = useState<Bill[]>([]);
+  const [expenses, setExpenses] = useState<ExpenseItem[]>([]);
   const [guests, setGuests] = useState<{
     guest_name: string;
     booking_count: number;
@@ -1087,6 +1092,12 @@ export default function App() {
   const [editGuestName, setEditGuestName] = useState('');
   const [editGuestEmail, setEditGuestEmail] = useState('');
   const [editGuestPhone, setEditGuestPhone] = useState('');
+  const [editCheckIn, setEditCheckIn] = useState('');
+  const [editCheckOut, setEditCheckOut] = useState('');
+  const [editRoomAmenities, setEditRoomAmenities] = useState<
+    Record<number, { ac_type: 'AC' | 'Non-AC'; geyser_type: 'Geyser' | 'Non Geyser' }>
+  >({});
+  const [editBookingError, setEditBookingError] = useState('');
   const [updatingBooking, setUpdatingBooking] = useState(false);
   const [selectedPlan, setSelectedPlan] = useState('Only Room');
 
@@ -1747,6 +1758,84 @@ export default function App() {
         console.warn('Could not parse pms_hk_status JSON.');
       }
     }
+    if (data.pms_expenses) {
+      try {
+        const parsedExpenses = JSON.parse(data.pms_expenses);
+        if (Array.isArray(parsedExpenses)) {
+          setExpenses(parsedExpenses);
+        }
+      } catch {
+        console.warn('Could not parse pms_expenses JSON.');
+      }
+    }
+  };
+
+  const fetchExpenses = async () => {
+    try {
+      const data = await safeFetchJson('/api/expenses');
+      if (Array.isArray(data)) setExpenses(data);
+    } catch (error: any) {
+      console.error('Error fetching expenses:', error.message || error);
+    }
+  };
+
+  const handleAddExpense = async (
+    payload: Omit<ExpenseItem, 'id' | 'created_at' | 'created_by' | 'updated_at'>
+  ): Promise<{ success: boolean; error?: string }> => {
+    try {
+      const res = await apiFetch('/api/expenses', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok || data.error) {
+        return { success: false, error: data.error || 'Failed to save expense.' };
+      }
+      if (Array.isArray(data.expenses)) setExpenses(data.expenses);
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err.message || 'Network error while saving expense.' };
+    }
+  };
+
+  const handleUpdateExpense = async (
+    id: string,
+    payload: Partial<ExpenseItem>
+  ): Promise<{ success: boolean; error?: string }> => {
+    try {
+      const res = await apiFetch(`/api/expenses/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok || data.error) {
+        return { success: false, error: data.error || 'Failed to update expense.' };
+      }
+      if (Array.isArray(data.expenses)) setExpenses(data.expenses);
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err.message || 'Network error while updating expense.' };
+    }
+  };
+
+  const handleDeleteExpense = async (
+    id: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    try {
+      const res = await apiFetch(`/api/expenses/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json();
+      if (!res.ok || data.error) {
+        return { success: false, error: data.error || 'Failed to delete expense.' };
+      }
+      if (Array.isArray(data.expenses)) setExpenses(data.expenses);
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err.message || 'Network error while deleting expense.' };
+    }
   };
 
   const fetchBootstrap = async () => {
@@ -1812,6 +1901,8 @@ export default function App() {
             performCheckAvailability();
           } else if (data.type === 'SETTINGS_UPDATED') {
             fetchSettings();
+          } else if (data.type === 'EXPENSES_UPDATED') {
+            if (!isHouseKeeping) fetchExpenses();
           }
         } catch {
           // Ignore malformed socket frames
@@ -2058,13 +2149,42 @@ export default function App() {
   const handleEditBooking = (booking: Booking) => {
     setEditingBooking(booking);
     setEditGuestName(booking.guest_name);
-    setEditGuestEmail(booking.guest_email);
-    setEditGuestPhone(booking.guest_phone);
+    setEditGuestEmail(booking.guest_email || '');
+    setEditGuestPhone(booking.guest_phone || '');
+    setEditCheckIn(booking.check_in ? String(booking.check_in).split('T')[0] : '');
+    setEditCheckOut(booking.check_out ? String(booking.check_out).split('T')[0] : '');
+    setEditBookingError('');
+
+    const groupRows = allBookings.filter(
+      b => b.status === 'confirmed' && (b.booking_id || String(b.id)) === (booking.booking_id || String(booking.id))
+    );
+    const activeRows = groupRows.length > 0 ? groupRows : [booking];
+    const initialAmenities: Record<number, { ac_type: 'AC' | 'Non-AC'; geyser_type: 'Geyser' | 'Non Geyser' }> = {};
+    activeRows.forEach(r => {
+      const acRaw = (r as any).ac_type || roomAcTypes[r.room_id] || 'Non-AC';
+      const geyserRaw = (r as any).geyser_type || roomGeyserTypes[r.room_id] || 'Non Geyser';
+      initialAmenities[r.id] = {
+        ac_type: acRaw === 'AC' ? 'AC' : 'Non-AC',
+        geyser_type: geyserRaw === 'Geyser' ? 'Geyser' : 'Non Geyser',
+      };
+    });
+    setEditRoomAmenities(initialAmenities);
   };
 
   const handleUpdateBooking = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingBooking) return;
+    setEditBookingError('');
+
+    if (!editCheckIn || !editCheckOut) {
+      setEditBookingError('Please select both check-in and check-out dates.');
+      return;
+    }
+    if (editCheckOut <= editCheckIn) {
+      setEditBookingError('Check-out date must be after check-in date.');
+      return;
+    }
+
     setUpdatingBooking(true);
     try {
       const res = await apiFetch(`/api/bookings/group/${editingBooking.booking_id}`, {
@@ -2073,16 +2193,24 @@ export default function App() {
         body: JSON.stringify({
           guest_name: editGuestName,
           guest_email: editGuestEmail,
-          guest_phone: editGuestPhone
+          guest_phone: editGuestPhone,
+          check_in: editCheckIn,
+          check_out: editCheckOut,
+          amenities: editRoomAmenities,
         })
       });
       const data = await res.json();
+      if (!res.ok || data.error) {
+        setEditBookingError(data.error || 'Failed to update booking details.');
+        return;
+      }
       if (data.success) {
         setEditingBooking(null);
-        fetchBookings();
+        await fetchBookings();
       }
     } catch (error) {
       console.error("Error updating booking:", error);
+      setEditBookingError('Network error while updating booking details.');
     } finally {
       setUpdatingBooking(false);
     }
@@ -2410,11 +2538,11 @@ export default function App() {
       groupBookings = [booking];
     }
     
-    const advancePayment = booking.advance_payment || 0;
+    const advancePayment = getGroupAdvancePayment(groupBookings);
     const nights = calculateNights(booking.check_in, booking.check_out);
     const subtotal = groupBookings.reduce((acc, curr) => acc + (curr.room_price * nights), 0);
     const total = subtotal;
-    const balance = total - advancePayment;
+    const balance = Math.max(0, total - advancePayment);
     const upiAmount = balance > 0 ? balance : total;
 
     let qrCodeBase64 = '';
@@ -2509,15 +2637,14 @@ export default function App() {
       headStyles: { fillColor: primaryColor }
     });
 
-    // Room Details
+    // Room Details (Room Type only — no room number in booking confirmation)
     const roomRows = groupBookings.map(r => {
       const price = r.room_price;
       const acLabel = (r as any).ac_type || roomAcTypes[r.room_id] || (r as any).rooms?.ac_type || 'Non-AC';
       const geyserLabel = (r as any).geyser_type || roomGeyserTypes[r.room_id] || (r as any).rooms?.geyser_type || 'Non Geyser';
       const amenities = [acLabel, geyserLabel].filter(Boolean).join(', ');
-      const roomNum = r.room_number ? `#${r.room_number}` : '';
       return [
-        `${(r as any).room_type || 'Selected Room'} (${[roomNum, amenities].filter(Boolean).join(' - ')})`,
+        `${(r as any).room_type || 'Selected Room'}${amenities ? ` (${amenities})` : ''}`,
         nights.toString(),
         `Rs. ${price}`,
         `Rs. ${price * nights}`
@@ -2644,7 +2771,7 @@ export default function App() {
       groupBookings = [booking];
     }
     const nights = calculateNights(booking.check_in, booking.check_out);
-    const advancePayment = booking.advance_payment || 0;
+    const advancePayment = getGroupAdvancePayment(groupBookings);
     
     const invoiceId = getInvoiceId(booking, customDate);
 
@@ -3223,6 +3350,40 @@ export default function App() {
     XLSX.writeFile(workbook, `Monthly_Report_${monthName}_${year}.xlsx`);
   };
 
+  const handleGenerateMoneyReceipt = async (
+    lead: Booking,
+    customGroup?: Booking[],
+    folio?: StayFolio,
+    mode: 'GST' | 'Normal' = 'GST',
+    customDate?: string | Date
+  ) => {
+    const fKey = lead.booking_id || String(lead.id);
+    const group =
+      customGroup && customGroup.length > 0
+        ? customGroup
+        : allBookings.filter(b => b.status === 'confirmed' && (b.booking_id || String(b.id)) === fKey);
+    const activeGroup = group.length > 0 ? group : [lead];
+    const resolvedFolio = folio !== undefined ? folio : folioLedger[fKey];
+
+    try {
+      await generateMoneyReceiptPDF({
+        leadBooking: lead,
+        groupBookings: activeGroup,
+        folio: resolvedFolio,
+        mode,
+        hotelSettings,
+        roomAcTypes,
+        roomGeyserTypes,
+        formatDate: formatDateDDMMYYYY,
+        getBase64Image: getBase64ImageFromURL,
+        receiptDate: customDate || billDate || new Date(),
+      });
+    } catch (err) {
+      console.error('Failed to generate Money Receipt PDF:', err);
+      alert('Failed to generate Money Receipt PDF. Please try again.');
+    }
+  };
+
   const generateGSTBillPDF = async (booking: Booking, includeAdditionalCharges: boolean = true, customGroupBookings?: Booking[], skipSave: boolean = false, skipDownload: boolean = false, customDate?: string | Date) => {
     let groupBookings = customGroupBookings || allBookings.filter(b => b.booking_id === booking.booking_id);
     if (groupBookings.length === 0) {
@@ -3701,6 +3862,7 @@ Thank you for choosing ${hotelSettings.hotel_name}!
     inventory: { section: 'Property', title: 'Room Inventory' },
     billing: { section: 'Finance', title: 'Billing Desk' },
     all_bills: { section: 'Finance', title: 'Invoices & Reports' },
+    expenses: { section: 'Finance', title: 'Expenses & Daily Ledger' },
     settings: { section: 'Admin', title: 'Settings' },
   };
   const currentMeta = viewMeta[activeView];
@@ -3852,27 +4014,6 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                 <FileText size={15} />
                 Tax/GST Excel
               </button>
-
-              {isManagerOrGM && (
-                <>
-                  <button
-                    onClick={retrieveDeletedBookings}
-                    disabled={isRetrieving}
-                    className="h-10 px-4 bg-blue-50 text-blue-600 rounded-xl text-xs font-bold hover:bg-blue-100 transition-all flex items-center gap-1.5 disabled:opacity-50"
-                  >
-                    <RefreshCw size={15} className={isRetrieving ? 'animate-spin' : ''} />
-                    {isRetrieving ? 'Retrieving...' : 'Retrieve Deleted'}
-                  </button>
-
-                  <button
-                    onClick={clearAllBills}
-                    className="h-10 px-4 bg-rose-50 text-rose-600 rounded-xl text-xs font-bold hover:bg-rose-100 transition-all flex items-center gap-1.5"
-                  >
-                    <Trash2 size={15} />
-                    Clear History
-                  </button>
-                </>
-              )}
             </div>
           )}
         </div>
@@ -4594,40 +4735,13 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                                         </div>
                                       )}
                                       <div className="flex items-center gap-2">
-                                        <span className="text-[10px] font-bold uppercase opacity-50">Total Fare (Incl. GST):</span>
-                                        <input 
-                                          type="number"
-                                          placeholder="Total Fare"
-                                          onChange={(e) => {
-                                            const totalFare = parseFloat(e.target.value) || 0;
-                                            let basePrice = totalFare;
-                                            // Reverse GST calculation
-                                            // If base >= 7500, GST is 18% (total = base * 1.18 => base = total / 1.18)
-                                            // If base >= 1000, GST is 5% (total = base * 1.05 => base = total / 1.05)
-                                            
-                                            // We need to check which bracket it falls into
-                                            // Bracket 1: base >= 7500 => total >= 8850
-                                            // Bracket 2: base >= 1000 => total >= 1050
-                                            
-                                            if (totalFare >= 8850) {
-                                              basePrice = totalFare / 1.18;
-                                            } else if (totalFare >= 1050) {
-                                              basePrice = totalFare / 1.05;
-                                            }
-                                            
-                                            setCustomPrices({...customPrices, [room.id]: parseFloat(basePrice.toFixed(2))});
-                                          }}
-                                          className={`w-24 h-8 px-2 rounded-lg text-sm font-bold border transition-all outline-none ${selectedRoomIds.includes(room.id) ? 'bg-white/20 border-white/30 text-white placeholder:text-white/40' : 'bg-black/5 border-black/5 focus:bg-white focus:border-primary'}`}
-                                        />
-                                      </div>
-                                      <div className="flex items-center gap-2">
-                                        <span className="text-[10px] font-bold uppercase opacity-50">Base Price:</span>
+                                        <span className="text-[10px] font-bold uppercase opacity-50">Room Rate:</span>
                                         <input 
                                           type="number"
                                           value={customPrices[room.id] ?? room.price}
                                           onClick={(e) => e.stopPropagation()}
                                           onChange={(e) => setCustomPrices({...customPrices, [room.id]: parseFloat(e.target.value) || 0})}
-                                          className={`w-20 h-8 px-2 rounded-lg text-sm font-bold border transition-all outline-none ${selectedRoomIds.includes(room.id) ? 'bg-white/20 border-white/30 text-white focus:bg-white/30' : 'bg-black/5 border-black/5 focus:bg-white focus:border-primary'}`}
+                                          className={`w-24 h-8 px-2 rounded-lg text-sm font-bold border transition-all outline-none ${selectedRoomIds.includes(room.id) ? 'bg-white/20 border-white/30 text-white focus:bg-white/30' : 'bg-black/5 border-black/5 focus:bg-white focus:border-primary'}`}
                                         />
                                       </div>
                                       <p className={`text-[10px] ${selectedRoomIds.includes(room.id) ? 'text-white/70' : 'text-black/40'}`}>Total: Rs. {(customPrices[room.id] ?? room.price) * calculateNights(checkIn, checkOut)}</p>
@@ -4714,57 +4828,17 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                             </div>
                           </div>
 
-                          <div className="grid grid-cols-2 gap-4">
-                            <div className="space-y-2">
-                              <label className="text-xs font-bold uppercase tracking-wider text-black/40 flex items-center gap-2">
-                                <FileText size={14} /> Guest GST Number
-                              </label>
-                              <div className="relative">
-                                <input 
-                                  type="text" 
-                                  placeholder="15-digit GSTIN"
-                                  value={guestGST}
-                                  onChange={(e) => {
-                                    const val = e.target.value.toUpperCase();
-                                    setGuestGST(val);
-                                    if (val.length === 15) {
-                                      fetchGSTDetails(val, 'booking');
-                                    }
-                                  }}
-                                  className="w-full h-12 px-4 rounded-xl bg-white border-primary-light focus:border-primary focus:ring-0 transition-all outline-none shadow-sm"
-                                />
-                                <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-2">
-                                  {fetchingGST && (
-                                    <div className="w-4 h-4 border-2 border-primary border-t-transparent rounded-full animate-spin" />
-                                  )}
-                                  <button
-                                    type="button"
-                                    onClick={() => window.open(`https://services.gst.gov.in/services/searchtp?gstin=${guestGST}`, '_blank')}
-                                    className="p-2 hover:bg-black/5 rounded-lg text-black/30 hover:text-primary transition-all"
-                                    title="Verify on Official GST Portal"
-                                  >
-                                    <ExternalLink size={16} />
-                                  </button>
-                                </div>
-                              </div>
-                              {fetchingAI && (
-                                <p className="text-[10px] text-primary font-medium mt-1 flex items-center gap-1 animate-pulse">
-                                  <Sparkles size={10} /> Searching with AI...
-                                </p>
-                              )}
-                            </div>
-                            <div className="space-y-2">
-                              <label className="text-xs font-bold uppercase tracking-wider text-black/40 flex items-center gap-2">
-                                <MapPin size={14} /> Guest Address
-                              </label>
-                              <input 
-                                type="text" 
-                                placeholder="Enter full address"
-                                value={guestAddress}
-                                onChange={(e) => setGuestAddress(e.target.value)}
-                                className="w-full h-12 px-4 rounded-xl bg-white border-primary-light focus:border-primary focus:ring-0 transition-all outline-none shadow-sm"
-                              />
-                            </div>
+                          <div className="space-y-2">
+                            <label className="text-xs font-bold uppercase tracking-wider text-black/40 flex items-center gap-2">
+                              <MapPin size={14} /> Guest Address
+                            </label>
+                            <input 
+                              type="text" 
+                              placeholder="Enter full address"
+                              value={guestAddress}
+                              onChange={(e) => setGuestAddress(e.target.value)}
+                              className="w-full h-12 px-4 rounded-xl bg-white border-primary-light focus:border-primary focus:ring-0 transition-all outline-none shadow-sm"
+                            />
                           </div>
 
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -5225,16 +5299,6 @@ Thank you for choosing ${hotelSettings.hotel_name}!
               </div>
               
               <div className="flex flex-wrap items-center gap-4">
-                {isManagerOrGM && (
-                  <button 
-                    onClick={retrieveDeletedBookings}
-                    disabled={isRetrieving}
-                    className="h-12 px-6 bg-emerald-50 text-emerald-600 rounded-xl font-bold hover:bg-emerald-100 transition-all flex items-center gap-2 disabled:opacity-50"
-                  >
-                    <RefreshCw size={18} className={isRetrieving ? 'animate-spin' : ''} />
-                    {isRetrieving ? 'Retrieving...' : 'Retrieve Deleted'}
-                  </button>
-                )}
                 <div className="flex items-center gap-2 bg-white p-1 rounded-xl border border-black/5 shadow-sm">
                   <div className="px-3">
                     <p className="text-[10px] font-bold uppercase tracking-widest text-black/40">From</p>
@@ -5474,15 +5538,32 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                               <td className="px-8 py-6">
                                 {(() => {
                                   const fKey = booking.booking_id || String(booking.id);
+                                  const groupRows = booking.booking_id
+                                    ? allBookings.filter((b) => b.booking_id === booking.booking_id && b.status === 'confirmed')
+                                    : [booking];
+                                  const activeGroup = groupRows.length > 0 ? groupRows : [booking];
+                                  const isGroup = activeGroup.length > 1;
                                   const folio = folioLedger[fKey];
                                   const extrasTotal = (folio?.charges || []).reduce((s, c) => s + c.qty * c.unit_price, 0);
                                   const ledgerPaid = (folio?.payments || []).reduce((s, p) => s + p.amount, 0);
-                                  const gross = booking.room_price * nights + extrasTotal;
-                                  const paid = (booking.advance_payment || 0) + ledgerPaid;
+                                  const roomTotal = activeGroup.reduce(
+                                    (s, r) => s + (Number(r.room_price) || 0) * calculateNights(r.check_in, r.check_out),
+                                    0
+                                  );
+                                  const gross = roomTotal + extrasTotal;
+                                  const groupAdvance = getGroupAdvancePayment(activeGroup);
+                                  const paid = groupAdvance + ledgerPaid;
                                   const due = Math.max(0, gross - paid);
                                   return (
                                     <div className="flex flex-col gap-1 font-mono tabular-nums">
-                                      <p className="font-semibold text-sm text-slate-900">Total: {formatINR(gross, 0)}</p>
+                                      {isGroup && (
+                                        <span className="text-[10px] font-sans font-semibold text-indigo-700">
+                                          Group ({activeGroup.length} rooms) · This room: {formatINR(booking.room_price * nights, 0)}
+                                        </span>
+                                      )}
+                                      <p className="font-semibold text-sm text-slate-900">
+                                        {isGroup ? 'Group Total' : 'Total'}: {formatINR(gross, 0)}
+                                      </p>
                                       <p className="text-[11px] text-emerald-700 font-medium">Paid: {formatINR(paid, 0)}</p>
                                       <p className="text-[11px] text-rose-600 font-medium">Due: {formatINR(due, 0)}</p>
                                       <p className="text-[10px] text-slate-500 font-sans">
@@ -5990,12 +6071,18 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                             </p>
                           </div>
                         </div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <button
                             onClick={() => setFolioBookingKey(fKey)}
-                            className="flex-1 h-9 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center justify-center gap-1.5"
+                            className="flex-1 min-w-[78px] h-9 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center justify-center gap-1.5"
                           >
                             <Wallet size={13} /> Folio
+                          </button>
+                          <button
+                            onClick={() => handleGenerateMoneyReceipt(booking, undefined, folio, mode, billDate)}
+                            className="flex-1 min-w-[116px] h-9 rounded-lg bg-slate-900 text-xs font-semibold text-white hover:bg-slate-800 inline-flex items-center justify-center gap-1.5"
+                          >
+                            <Receipt size={13} /> Money Receipt
                           </button>
                           {billingTab === 'gst' ? (
                             <button
@@ -6003,7 +6090,7 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                                 generateGSTBillPDF(booking, false, undefined, false, true, billDate);
                                 alert('GST Bill generated and saved to bill history.');
                               }}
-                              className="flex-1 h-9 rounded-lg bg-primary text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5"
+                              className="w-full h-9 rounded-lg bg-primary text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5"
                             >
                               <FileText size={13} /> GST Bill
                             </button>
@@ -6013,7 +6100,7 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                                 downloadReceiptForBooking(booking, false, undefined, false, true, billDate);
                                 alert('Normal Bill generated and saved to bill history.');
                               }}
-                              className="flex-1 h-9 rounded-lg bg-primary text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5"
+                              className="w-full h-9 rounded-lg bg-primary text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5"
                             >
                               <Printer size={13} /> Normal Bill
                             </button>
@@ -6082,13 +6169,21 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                               </p>
                             </td>
                             <td className="px-6 py-4">
-                              <div className="flex items-center justify-end gap-3">
+                              <div className="flex items-center justify-end gap-2">
                                 <button
                                   onClick={() => setFolioBookingKey(fKey)}
                                   className="px-3 py-1.5 border border-slate-200 bg-white text-slate-700 rounded-lg text-xs font-semibold hover:bg-slate-50 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
                                 >
                                   <Wallet size={13} />
                                   Folio
+                                </button>
+                                <button
+                                  onClick={() => handleGenerateMoneyReceipt(booking, undefined, folio, mode, billDate)}
+                                  className="px-3 py-1.5 bg-slate-900 text-white rounded-lg text-xs font-semibold hover:bg-slate-800 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
+                                  title="Download A4 Money Receipt to collect due payment"
+                                >
+                                  <Receipt size={13} />
+                                  Money Receipt
                                 </button>
                                 {billingTab === 'gst' ? (
                                   <button
@@ -6151,6 +6246,24 @@ Thank you for choosing ${hotelSettings.hotel_name}!
               </div>
             </div>
             {renderPastBillsReportsSection('full')}
+          </motion.div>
+        ) : activeView === 'expenses' ? (
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+          >
+            <ExpensesView
+              expenses={expenses}
+              bookings={allBookings}
+              bills={allBills}
+              hotelName={hotelSettings.hotel_name || 'Hotel Golden Peacock'}
+              hotelAddress={hotelSettings.hotel_address}
+              hotelPhone={hotelSettings.contact_info}
+              userRole={currentUser.role}
+              onAddExpense={handleAddExpense}
+              onUpdateExpense={handleUpdateExpense}
+              onDeleteExpense={handleDeleteExpense}
+            />
           </motion.div>
         ) : activeView === 'settings' ? (
           <motion.div
@@ -8294,57 +8407,221 @@ Thank you for choosing ${hotelSettings.hotel_name}!
               initial={{ opacity: 0, scale: 0.9, y: 20 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.9, y: 20 }}
-              className="relative w-full max-w-md bg-white rounded-2xl shadow-2xl overflow-hidden border border-slate-200"
+              className="relative w-full max-w-lg max-h-[90vh] flex flex-col bg-white rounded-2xl shadow-2xl overflow-hidden border border-slate-200"
             >
-              <div className="bg-primary p-6 text-white">
-                <h3 className="text-xl font-bold">Change Booking Details</h3>
-                <p className="text-white/80 text-xs mt-1">Update guest information for this booking group.</p>
+              <div className="bg-primary p-5 text-white shrink-0">
+                <h3 className="text-lg font-bold">Change Booking Details</h3>
+                <p className="text-white/80 text-xs mt-0.5">
+                  Update guest info, stay dates, and room amenities (AC / Geyser) for this booking.
+                </p>
               </div>
               
-              <form onSubmit={handleUpdateBooking} className="p-6 space-y-4">
-                <div className="space-y-2">
+              <form onSubmit={handleUpdateBooking} className="p-5 space-y-4 overflow-y-auto pms-scroll">
+                {editBookingError && (
+                  <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
+                    {editBookingError}
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
                   <label className="text-[10px] font-bold uppercase tracking-widest text-black/40">Guest Name</label>
                   <input 
                     required
                     type="text"
                     value={editGuestName}
                     onChange={(e) => setEditGuestName(e.target.value)}
-                    className="w-full h-12 px-4 rounded-xl bg-black/5 border-transparent focus:bg-white focus:border-primary focus:ring-0 transition-all outline-none"
+                    className="w-full h-11 px-4 rounded-xl bg-black/5 border-transparent focus:bg-white focus:border-primary focus:ring-0 transition-all outline-none text-sm"
                   />
                 </div>
-                <div className="space-y-2">
-                  <label className="text-[10px] font-bold uppercase tracking-widest text-black/40">Email Address</label>
-                  <input 
-                    required
-                    type="email"
-                    value={editGuestEmail}
-                    onChange={(e) => setEditGuestEmail(e.target.value)}
-                    className="w-full h-12 px-4 rounded-xl bg-black/5 border-transparent focus:bg-white focus:border-primary focus:ring-0 transition-all outline-none"
-                  />
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <label className="text-[10px] font-bold uppercase tracking-widest text-black/40">Phone Number</label>
+                    <input 
+                      required
+                      type="text"
+                      value={editGuestPhone}
+                      onChange={(e) => setEditGuestPhone(e.target.value)}
+                      className="w-full h-11 px-4 rounded-xl bg-black/5 border-transparent focus:bg-white focus:border-primary focus:ring-0 transition-all outline-none text-sm font-mono"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="text-[10px] font-bold uppercase tracking-widest text-black/40">Email Address</label>
+                    <input 
+                      type="email"
+                      placeholder="Optional"
+                      value={editGuestEmail}
+                      onChange={(e) => setEditGuestEmail(e.target.value)}
+                      className="w-full h-11 px-4 rounded-xl bg-black/5 border-transparent focus:bg-white focus:border-primary focus:ring-0 transition-all outline-none text-sm"
+                    />
+                  </div>
                 </div>
-                <div className="space-y-2">
-                  <label className="text-[10px] font-bold uppercase tracking-widest text-black/40">Phone Number</label>
-                  <input 
-                    required
-                    type="text"
-                    value={editGuestPhone}
-                    onChange={(e) => setEditGuestPhone(e.target.value)}
-                    className="w-full h-12 px-4 rounded-xl bg-black/5 border-transparent focus:bg-white focus:border-primary focus:ring-0 transition-all outline-none"
-                  />
+
+                {/* Stay Dates */}
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold uppercase tracking-widest text-slate-600">Stay Dates</span>
+                    {editCheckIn && editCheckOut && editCheckOut > editCheckIn && (
+                      <span className="text-[11px] font-mono font-semibold text-primary tabular-nums">
+                        {calculateNights(editCheckIn, editCheckOut)}{' '}
+                        {calculateNights(editCheckIn, editCheckOut) === 1 ? 'night' : 'nights'}
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-medium text-slate-500">Check-in Date</label>
+                      <input
+                        required
+                        type="date"
+                        value={editCheckIn}
+                        onChange={(e) => setEditCheckIn(e.target.value)}
+                        className="w-full h-10 px-3 rounded-lg bg-white border border-slate-200 focus:border-primary focus:ring-0 outline-none text-sm font-mono"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-medium text-slate-500">Check-out Date</label>
+                      <input
+                        required
+                        type="date"
+                        min={editCheckIn || undefined}
+                        value={editCheckOut}
+                        onChange={(e) => setEditCheckOut(e.target.value)}
+                        className="w-full h-10 px-3 rounded-lg bg-white border border-slate-200 focus:border-primary focus:ring-0 outline-none text-sm font-mono"
+                      />
+                    </div>
+                  </div>
                 </div>
+
+                {/* Per-room AC / Non-AC & Geyser / Non Geyser */}
+                {(() => {
+                  const groupRows = allBookings.filter(
+                    b =>
+                      b.status === 'confirmed' &&
+                      (b.booking_id || String(b.id)) === (editingBooking.booking_id || String(editingBooking.id))
+                  );
+                  const activeRows = groupRows.length > 0 ? groupRows : [editingBooking];
+                  return (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <label className="text-[10px] font-bold uppercase tracking-widest text-slate-600">
+                          Room Amenities ({activeRows.length} {activeRows.length === 1 ? 'room' : 'rooms'})
+                        </label>
+                        {activeRows.length > 1 && (
+                          <div className="flex items-center gap-1.5 text-[10px] font-semibold">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = { ...editRoomAmenities };
+                                activeRows.forEach(r => {
+                                  next[r.id] = { ...(next[r.id] || { ac_type: 'Non-AC', geyser_type: 'Non Geyser' }), ac_type: 'AC' };
+                                });
+                                setEditRoomAmenities(next);
+                              }}
+                              className="px-2 py-0.5 rounded bg-sky-50 text-sky-700 hover:bg-sky-100 border border-sky-200"
+                            >
+                              All AC
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = { ...editRoomAmenities };
+                                activeRows.forEach(r => {
+                                  next[r.id] = { ...(next[r.id] || { ac_type: 'Non-AC', geyser_type: 'Non Geyser' }), geyser_type: 'Geyser' };
+                                });
+                                setEditRoomAmenities(next);
+                              }}
+                              className="px-2 py-0.5 rounded bg-amber-50 text-amber-700 hover:bg-amber-100 border border-amber-200"
+                            >
+                              All Geyser
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                      <div className="space-y-2 max-h-48 overflow-y-auto pms-scroll pr-0.5">
+                        {activeRows.map(r => {
+                          const current = editRoomAmenities[r.id] || {
+                            ac_type: (r as any).ac_type === 'AC' ? 'AC' : 'Non-AC',
+                            geyser_type: (r as any).geyser_type === 'Geyser' ? 'Geyser' : 'Non Geyser',
+                          };
+                          return (
+                            <div
+                              key={r.id}
+                              className="rounded-xl border border-slate-200 bg-white p-3 space-y-2"
+                            >
+                              <div className="flex items-center justify-between text-xs">
+                                <span className="font-semibold text-slate-900">
+                                  Room #{r.room_number} · {r.room_type}
+                                </span>
+                              </div>
+                              <div className="grid grid-cols-2 gap-2">
+                                <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-100">
+                                  {(['AC', 'Non-AC'] as const).map(opt => (
+                                    <button
+                                      key={opt}
+                                      type="button"
+                                      onClick={() =>
+                                        setEditRoomAmenities(prev => ({
+                                          ...prev,
+                                          [r.id]: { ...current, ac_type: opt },
+                                        }))
+                                      }
+                                      className={`h-8 rounded-md text-[11px] font-bold transition-colors ${
+                                        current.ac_type === opt
+                                          ? opt === 'AC'
+                                            ? 'bg-sky-600 text-white shadow-xs'
+                                            : 'bg-white text-slate-900 shadow-xs'
+                                          : 'text-slate-500 hover:text-slate-800'
+                                      }`}
+                                    >
+                                      {opt}
+                                    </button>
+                                  ))}
+                                </div>
+                                <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-100">
+                                  {(['Geyser', 'Non Geyser'] as const).map(opt => (
+                                    <button
+                                      key={opt}
+                                      type="button"
+                                      onClick={() =>
+                                        setEditRoomAmenities(prev => ({
+                                          ...prev,
+                                          [r.id]: { ...current, geyser_type: opt },
+                                        }))
+                                      }
+                                      className={`h-8 rounded-md text-[10px] font-bold transition-colors leading-tight px-1 ${
+                                        current.geyser_type === opt
+                                          ? opt === 'Geyser'
+                                            ? 'bg-amber-600 text-white shadow-xs'
+                                            : 'bg-white text-slate-900 shadow-xs'
+                                          : 'text-slate-500 hover:text-slate-800'
+                                      }`}
+                                    >
+                                      {opt}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
                 
-                <div className="flex gap-3 pt-4">
+                <div className="flex gap-3 pt-2">
                   <button 
                     type="button"
                     onClick={() => setEditingBooking(null)}
-                    className="flex-1 h-12 bg-black/5 text-black rounded-xl font-bold hover:bg-black/10 transition-all"
+                    className="flex-1 h-11 bg-black/5 text-black rounded-xl font-bold hover:bg-black/10 transition-all text-sm"
                   >
                     Cancel
                   </button>
                   <button 
                     type="submit"
                     disabled={updatingBooking}
-                    className="flex-[2] h-12 bg-primary text-white rounded-xl font-bold hover:bg-primary-hover transition-all disabled:opacity-50"
+                    className="flex-[2] h-11 bg-primary text-white rounded-xl font-bold hover:bg-primary-hover transition-all disabled:opacity-50 text-sm"
                   >
                     {updatingBooking ? 'Updating...' : 'Save Changes'}
                   </button>
@@ -8380,6 +8657,9 @@ Thank you for choosing ${hotelSettings.hotel_name}!
             onGenerateGstBill={(lead, grp) => {
               generateGSTBillPDF(lead, false, grp, false, true, billDate);
               alert("GST Bill generated and saved to Invoices & Reports.");
+            }}
+            onGenerateMoneyReceipt={(lead, grp, folio, mode) => {
+              handleGenerateMoneyReceipt(lead, grp, folio, mode, billDate);
             }}
           />
         );

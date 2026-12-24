@@ -47,6 +47,30 @@ export function computeExtraChargesTotals(charges: FolioCharge[] = [], billType:
   return { subtotal, gst, total: subtotal + gst };
 }
 
+/**
+ * Computes the true single advance payment for a group booking.
+ * - New bookings store advance on the first room row only (e.g. [1000, 0, 0] -> 1000).
+ * - Legacy bookings duplicated the same advance on every room row (e.g. [1000, 1000, 1000] -> 1000).
+ * - Distinct per-room advances (e.g. [500, 700] -> 1200) are summed normally.
+ */
+export function getGroupAdvancePayment(groupBookings: { advance_payment?: number }[]): number {
+  if (!groupBookings || groupBookings.length === 0) return 0;
+  if (groupBookings.length === 1) return Number(groupBookings[0].advance_payment) || 0;
+
+  const positive = groupBookings
+    .map((b) => Number(b.advance_payment) || 0)
+    .filter((v) => v > 0);
+
+  if (positive.length === 0) return 0;
+  if (
+    positive.length === groupBookings.length &&
+    positive.every((v) => v === positive[0])
+  ) {
+    return positive[0];
+  }
+  return positive.reduce((sum, v) => sum + v, 0);
+}
+
 export function computeGroupFolioSummary(
   groupBookings: PmsBooking[],
   folio?: StayFolio,
@@ -66,7 +90,7 @@ export function computeGroupFolioSummary(
   });
 
   const extra = computeExtraChargesTotals(folio?.charges || [], billType);
-  const initialAdvance = groupBookings.reduce((sum, b) => sum + (Number(b.advance_payment) || 0), 0);
+  const initialAdvance = getGroupAdvancePayment(groupBookings);
   const ledgerPaid = (folio?.payments || []).reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
   const totalPaid = initialAdvance + ledgerPaid;
 
