@@ -284,11 +284,12 @@ function renderLedgerPageCanvas(
 
   // Column definitions (total = 1526px)
   const cols = [
-    { key: 'idx', label: '#', x: MARGIN, w: 72, align: 'center' as const },
-    { key: 'rooms', label: 'ROOM NO.', x: MARGIN + 72, w: 280, align: 'left' as const },
-    { key: 'guest', label: 'GUEST NAME', x: MARGIN + 352, w: 510, align: 'left' as const },
-    { key: 'dates', label: 'BOOKING DATES', x: MARGIN + 862, w: 374, align: 'center' as const },
-    { key: 'due', label: 'DUE AMOUNT', x: MARGIN + 1236, w: 290, align: 'right' as const },
+    { key: 'idx', label: '#', x: MARGIN, w: 64, align: 'center' as const },
+    { key: 'rooms', label: 'ROOM NO.', x: MARGIN + 64, w: 230, align: 'left' as const },
+    { key: 'guest', label: 'GUEST NAME', x: MARGIN + 294, w: 362, align: 'left' as const },
+    { key: 'phone', label: 'MOBILE NO.', x: MARGIN + 656, w: 276, align: 'center' as const },
+    { key: 'dates', label: 'BOOKING DATES', x: MARGIN + 932, w: 344, align: 'center' as const },
+    { key: 'due', label: 'DUE AMOUNT', x: MARGIN + 1276, w: 250, align: 'right' as const },
   ];
 
   // Table Header
@@ -365,29 +366,34 @@ function renderLedgerPageCanvas(
       ctx.font = `900 23px ${FONT_FAMILY}`;
       ctx.fillText(truncateText(ctx, entry.roomNumbersText, cols[1].w - 30), cols[1].x + 18, cy);
 
-      // Guest Name (+ small phone inline if space allows)
+      // Guest Name
       ctx.fillStyle = '#0f172a';
-      ctx.font = `800 23px ${FONT_FAMILY}`;
-      const guestLine = entry.guestName;
-      ctx.fillText(truncateText(ctx, guestLine, cols[2].w - 30), cols[2].x + 18, cy);
+      ctx.font = `800 22px ${FONT_FAMILY}`;
+      ctx.fillText(truncateText(ctx, entry.guestName, cols[2].w - 28), cols[2].x + 16, cy);
+
+      // Mobile Number
+      ctx.textAlign = 'center';
+      ctx.fillStyle = entry.phone ? '#334155' : '#94a3b8';
+      ctx.font = `700 21px ${FONT_FAMILY}`;
+      ctx.fillText(truncateText(ctx, entry.phone || '—', cols[3].w - 20), cols[3].x + cols[3].w / 2, cy);
 
       // Dates
       ctx.textAlign = 'center';
       ctx.fillStyle = '#1e293b';
-      ctx.font = `700 22px ${FONT_FAMILY}`;
+      ctx.font = `700 21px ${FONT_FAMILY}`;
       const dateStr = `${formatShortDM(entry.checkIn)} – ${formatShortDM(entry.checkOut)} (${entry.nights}N)`;
-      ctx.fillText(dateStr, cols[3].x + cols[3].w / 2, cy);
+      ctx.fillText(dateStr, cols[4].x + cols[4].w / 2, cy);
 
       // Due Amount
       ctx.textAlign = 'right';
       if (entry.balanceDue > 0) {
         ctx.fillStyle = '#b91c1c';
-        ctx.font = `900 24px ${FONT_FAMILY}`;
-        ctx.fillText(`₹${Math.round(entry.balanceDue).toLocaleString('en-IN')}`, cols[4].x + cols[4].w - 18, cy);
+        ctx.font = `900 23px ${FONT_FAMILY}`;
+        ctx.fillText(`₹${Math.round(entry.balanceDue).toLocaleString('en-IN')}`, cols[5].x + cols[5].w - 16, cy);
       } else {
         ctx.fillStyle = '#047857';
-        ctx.font = `800 22px ${FONT_FAMILY}`;
-        ctx.fillText('PAID', cols[4].x + cols[4].w - 18, cy);
+        ctx.font = `800 21px ${FONT_FAMILY}`;
+        ctx.fillText('PAID', cols[5].x + cols[5].w - 16, cy);
       }
 
       y += rowH;

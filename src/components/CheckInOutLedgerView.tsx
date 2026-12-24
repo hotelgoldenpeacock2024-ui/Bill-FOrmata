@@ -279,6 +279,7 @@ export const CheckInOutLedgerView: React.FC<CheckInOutLedgerViewProps> = ({
                   <th className="py-2 px-2 text-center w-9">#</th>
                   <th className="py-2 px-2.5 border-l border-white/20 w-32">Room No.</th>
                   <th className="py-2 px-2.5 border-l border-white/20">Guest Name</th>
+                  <th className="py-2 px-2.5 border-l border-white/20 text-center w-32">Mobile</th>
                   <th className="py-2 px-2.5 border-l border-white/20 text-center w-36">Dates</th>
                   <th className="py-2 px-2.5 border-l border-white/20 text-right w-28">Due</th>
                 </tr>
@@ -286,7 +287,7 @@ export const CheckInOutLedgerView: React.FC<CheckInOutLedgerViewProps> = ({
               <tbody className="divide-y divide-slate-200 text-xs">
                 {ledger.entries.length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="py-10 text-center text-slate-500 font-medium">
+                    <td colSpan={6} className="py-10 text-center text-slate-500 font-medium">
                       {accent.emptyText}
                     </td>
                   </tr>
@@ -305,8 +306,11 @@ export const CheckInOutLedgerView: React.FC<CheckInOutLedgerViewProps> = ({
                       <td className="py-1.5 px-2.5 border-l border-slate-200 font-mono font-extrabold text-slate-900">
                         {entry.roomNumbersText}
                       </td>
-                      <td className="py-1.5 px-2.5 border-l border-slate-200 font-bold text-slate-900 truncate max-w-[200px]">
+                      <td className="py-1.5 px-2.5 border-l border-slate-200 font-bold text-slate-900 truncate max-w-[180px]">
                         {entry.guestName}
+                      </td>
+                      <td className="py-1.5 px-2.5 border-l border-slate-200 text-center font-mono font-semibold text-slate-700 whitespace-nowrap tabular-nums">
+                        {entry.phone || <span className="text-slate-400">—</span>}
                       </td>
                       <td className="py-1.5 px-2.5 border-l border-slate-200 text-center font-mono font-semibold text-slate-700 whitespace-nowrap">
                         {formatShortDM(entry.checkIn)} – {formatShortDM(entry.checkOut)} ({entry.nights}N)
@@ -327,7 +331,7 @@ export const CheckInOutLedgerView: React.FC<CheckInOutLedgerViewProps> = ({
               {ledger.entries.length > 0 && (
                 <tfoot>
                   <tr className={`${accent.softBg} border-t-2 border-slate-400 text-xs font-extrabold`}>
-                    <td colSpan={4} className="py-2 px-3 text-slate-900">
+                    <td colSpan={5} className="py-2 px-3 text-slate-900">
                       TOTAL: {ledger.totalRooms} Room{ledger.totalRooms === 1 ? '' : 's'} · {ledger.totalBookings} Booking{ledger.totalBookings === 1 ? '' : 's'}
                     </td>
                     <td className={`py-2 px-2.5 text-right font-mono tabular-nums ${ledger.totalDue > 0 ? 'text-red-700' : 'text-emerald-700'}`}>
