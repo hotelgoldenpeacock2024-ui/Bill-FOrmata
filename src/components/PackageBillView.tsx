@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   UtensilsCrossed,
   Package,
@@ -15,10 +15,12 @@ import {
   computePackageBillTotals,
   generatePackageBillPDF,
   PackageBillExtraItem,
+  PackageBillLineItem,
   PackageBillRecord,
   PackageBillType,
 } from '../utils/packageBillPdf';
 import { MoneyReceiptHotelSettings, numberToIndianWords } from '../utils/moneyReceiptPdf';
+import { apiFetch } from '../utils/apiFetch';
 
 interface PackageBillViewProps {
   hotelSettings: MoneyReceiptHotelSettings;
@@ -26,6 +28,7 @@ interface PackageBillViewProps {
   todayDate: string;
   formatDate: (d: string | Date) => string;
   getBase64Image: (url: string) => Promise<string>;
+  canDelete?: boolean;
 }
 
 const HISTORY_STORAGE_KEY = 'pms_package_bills_history_v1';
@@ -65,12 +68,26 @@ function makeBillNo(pkgType: PackageBillType, dateIso: string): string {
   return `${pkgType === 'stay_food' ? 'PKG' : 'FOOD'}-${compact}-${rnd}`;
 }
 
+function makePackageRow(
+  overrides?: Partial<PackageBillLineItem>
+): PackageBillLineItem {
+  return {
+    id: `PR-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    label: '',
+    persons: 2,
+    days: 3,
+    ratePerPersonPerDay: 1000,
+    ...overrides,
+  };
+}
+
 export const PackageBillView: React.FC<PackageBillViewProps> = ({
   hotelSettings,
   bookings,
   todayDate,
   formatDate,
   getBase64Image,
+  canDelete = true,
 }) => {
   const [packageType, setPackageType] = useState<PackageBillType>('stay_food');
   const [billDate, setBillDate] = useState<string>(todayDate);
@@ -80,9 +97,9 @@ export const PackageBillView: React.FC<PackageBillViewProps> = ({
   const [roomNumbers, setRoomNumbers] = useState<string>('');
   const [checkIn, setCheckIn] = useState<string>(todayDate);
   const [checkOut, setCheckOut] = useState<string>(nextDayIso(todayDate, 3));
-  const [days, setDays] = useState<number>(3);
-  const [persons, setPersons] = useState<number>(3);
-  const [ratePerPersonPerDay, setRatePerPersonPerDay] = useState<string>('1000');
+  const [packageRows, setPackageRows] = useState<PackageBillLineItem[]>([
+    makePackageRow({ persons: 3, days: 3, ratePerPersonPerDay: 1000 }),
+  ]);
   const [packageDetails, setPackageDetails] = useState<string>('Room Stay + Breakfast, Lunch & Dinner');
   const [extras, setExtras] = useState<PackageBillExtraItem[]>([]);
   const [discount, setDiscount] = useState<string>('0');
@@ -92,6 +109,54 @@ export const PackageBillView: React.FC<PackageBillViewProps> = ({
   const [generating, setGenerating] = useState<boolean>(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [history, setHistory] = useState<PackageBillRecord[]>(() => loadHistory());
+  const [syncingHistory, setSyncingHistory] = useState<boolean>(false);
+
+  // Sync Package Bill history from cloud database (and migrate legacy local entries once)
+  useEffect(() => {
+    let active = true;
+    const syncFromCloud = async () => {
+      setSyncingHistory(true);
+      try {
+        const res = await apiFetch('/api/package-bills');
+        if (!res.ok) return;
+        const cloudList = await res.json();
+        if (!active || !Array.isArray(cloudList)) return;
+
+        if (cloudList.length === 0) {
+          const localList = loadHistory();
+          if (localList.length > 0) {
+            for (const item of [...localList].reverse()) {
+              await apiFetch('/api/package-bills', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(item),
+              });
+            }
+            const reloadRes = await apiFetch('/api/package-bills');
+            if (reloadRes.ok && active) {
+              const migrated = await reloadRes.json();
+              if (Array.isArray(migrated)) {
+                setHistory(migrated);
+                saveHistory(migrated);
+                return;
+              }
+            }
+          }
+        }
+
+        setHistory(cloudList);
+        saveHistory(cloudList);
+      } catch {
+        // Keep local cache if offline
+      } finally {
+        if (active) setSyncingHistory(false);
+      }
+    };
+    syncFromCloud();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Unique confirmed booking groups for quick autofill
   const bookingGroups = useMemo(() => {
@@ -122,12 +187,24 @@ export const PackageBillView: React.FC<PackageBillViewProps> = ({
       if (packageDetails === 'Room Stay + Breakfast, Lunch & Dinner') {
         setPackageDetails('Breakfast, Lunch & Dinner');
       }
-      if (ratePerPersonPerDay === '1000') setRatePerPersonPerDay('400');
+      setPackageRows((prev) =>
+        prev.map((row, idx) =>
+          idx === 0 && row.ratePerPersonPerDay === 1000
+            ? { ...row, ratePerPersonPerDay: 400 }
+            : row
+        )
+      );
     } else {
       if (packageDetails === 'Breakfast, Lunch & Dinner') {
         setPackageDetails('Room Stay + Breakfast, Lunch & Dinner');
       }
-      if (ratePerPersonPerDay === '400') setRatePerPersonPerDay('1000');
+      setPackageRows((prev) =>
+        prev.map((row, idx) =>
+          idx === 0 && row.ratePerPersonPerDay === 400
+            ? { ...row, ratePerPersonPerDay: 1000 }
+            : row
+        )
+      );
     }
     setSavedNotice(null);
   };
@@ -136,7 +213,10 @@ export const PackageBillView: React.FC<PackageBillViewProps> = ({
     setCheckIn(nextIn);
     setCheckOut(nextOut);
     if (nextIn && nextOut && nextOut > nextIn) {
-      setDays(calculateNightsSafe(nextIn, nextOut));
+      const n = calculateNightsSafe(nextIn, nextOut);
+      setPackageRows((prev) =>
+        prev.map((row, idx) => (idx === 0 ? { ...row, days: n } : row))
+      );
     }
   };
 
@@ -146,15 +226,40 @@ export const PackageBillView: React.FC<PackageBillViewProps> = ({
     if (!found) return;
     const ci = String(found.lead.check_in || '').split('T')[0];
     const co = String(found.lead.check_out || '').split('T')[0];
+    const n = calculateNightsSafe(ci, co);
     setGuestName(found.lead.guest_name || '');
     setGuestPhone(found.lead.guest_phone || '');
     setGuestAddress(found.lead.guest_address || '');
     setRoomNumbers(found.roomNums);
     setCheckIn(ci);
     setCheckOut(co);
-    setDays(calculateNightsSafe(ci, co));
-    setPersons(found.adults);
+    setPackageRows([
+      makePackageRow({
+        persons: found.adults,
+        days: n,
+        ratePerPersonPerDay: packageType === 'stay_food' ? 1000 : 400,
+      }),
+    ]);
     setSavedNotice(null);
+  };
+
+  const handleAddPackageRow = () => {
+    const defaultRate = packageType === 'stay_food' ? 1000 : 400;
+    const fallbackDays = packageRows[0]?.days || 1;
+    setPackageRows((prev) => [
+      ...prev,
+      makePackageRow({ persons: 2, days: fallbackDays, ratePerPersonPerDay: defaultRate }),
+    ]);
+  };
+
+  const handleUpdatePackageRow = (id: string, patch: Partial<PackageBillLineItem>) => {
+    setPackageRows((prev) =>
+      prev.map((row) => (row.id === id ? { ...row, ...patch } : row))
+    );
+  };
+
+  const handleRemovePackageRow = (id: string) => {
+    setPackageRows((prev) => (prev.length <= 1 ? prev : prev.filter((row) => row.id !== id)));
   };
 
   const handleAddExtra = () => {
@@ -171,9 +276,13 @@ export const PackageBillView: React.FC<PackageBillViewProps> = ({
     setRoomNumbers('');
     setCheckIn(todayDate);
     setCheckOut(nextDayIso(todayDate, 3));
-    setDays(3);
-    setPersons(3);
-    setRatePerPersonPerDay(packageType === 'stay_food' ? '1000' : '400');
+    setPackageRows([
+      makePackageRow({
+        persons: 3,
+        days: 3,
+        ratePerPersonPerDay: packageType === 'stay_food' ? 1000 : 400,
+      }),
+    ]);
     setExtras([]);
     setDiscount('0');
     setAdvancePaid('0');
@@ -182,19 +291,19 @@ export const PackageBillView: React.FC<PackageBillViewProps> = ({
     setSavedNotice(null);
   };
 
-  const currentTotals = useMemo(
-    () =>
-      computePackageBillTotals({
-        days,
-        persons,
-        ratePerPersonPerDay: parseFloat(ratePerPersonPerDay) || 0,
-        extras,
-        discount: parseFloat(discount) || 0,
-        advancePaid: parseFloat(advancePaid) || 0,
-        gstPercent,
-      }),
-    [days, persons, ratePerPersonPerDay, extras, discount, advancePaid, gstPercent]
-  );
+  const currentTotals = useMemo(() => {
+    const first = packageRows[0];
+    return computePackageBillTotals({
+      days: first?.days || 1,
+      persons: first?.persons || 1,
+      ratePerPersonPerDay: first?.ratePerPersonPerDay || 0,
+      items: packageRows,
+      extras,
+      discount: parseFloat(discount) || 0,
+      advancePaid: parseFloat(advancePaid) || 0,
+      gstPercent,
+    });
+  }, [packageRows, extras, discount, advancePaid, gstPercent]);
 
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -206,6 +315,14 @@ export const PackageBillView: React.FC<PackageBillViewProps> = ({
 
     setGenerating(true);
     setSavedNotice(null);
+    const cleanedRows: PackageBillLineItem[] = packageRows.map((r) => ({
+      id: r.id,
+      label: (r.label || '').trim(),
+      persons: Math.max(1, Number(r.persons) || 1),
+      days: Math.max(1, Number(r.days) || 1),
+      ratePerPersonPerDay: Math.max(0, Number(r.ratePerPersonPerDay) || 0),
+    }));
+    const firstRow = cleanedRows[0];
     const bill: PackageBillRecord = {
       id: `PB-${Date.now()}`,
       billNo: makeBillNo(packageType, billDate || todayDate),
@@ -217,9 +334,10 @@ export const PackageBillView: React.FC<PackageBillViewProps> = ({
       roomNumbers: roomNumbers.trim(),
       checkIn,
       checkOut,
-      days: Math.max(1, Number(days) || 1),
-      persons: Math.max(1, Number(persons) || 1),
-      ratePerPersonPerDay: Math.max(0, parseFloat(ratePerPersonPerDay) || 0),
+      days: firstRow?.days || 1,
+      persons: cleanedRows.reduce((s, r) => s + r.persons, 0),
+      ratePerPersonPerDay: firstRow?.ratePerPersonPerDay || 0,
+      items: cleanedRows,
       packageDetails: packageDetails.trim(),
       extras: extras.filter((x) => x.label.trim() || Number(x.amount) > 0),
       discount: Math.max(0, parseFloat(discount) || 0),
@@ -236,10 +354,27 @@ export const PackageBillView: React.FC<PackageBillViewProps> = ({
         formatDate,
         getBase64Image,
       });
-      const nextHistory = [bill, ...history].slice(0, 25);
+      let nextHistory = [bill, ...history.filter((h) => h.id !== bill.id)].slice(0, 50);
+      let synced = false;
+      try {
+        const saveRes = await apiFetch('/api/package-bills', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(bill),
+        });
+        if (saveRes.ok) {
+          const data = await saveRes.json();
+          if (Array.isArray(data.packageBills)) {
+            nextHistory = data.packageBills;
+          }
+          synced = true;
+        }
+      } catch {
+        // Offline fallback keeps it cached locally
+      }
       setHistory(nextHistory);
       saveHistory(nextHistory);
-      setSavedNotice(`Downloaded ${file}`);
+      setSavedNotice(synced ? `Downloaded ${file} · Saved to cloud` : `Downloaded ${file} · Saved locally`);
     } catch (err) {
       console.error('Package bill PDF error:', err);
       alert('Failed to generate Package Bill PDF.');
@@ -261,10 +396,25 @@ export const PackageBillView: React.FC<PackageBillViewProps> = ({
     }
   };
 
-  const handleDeleteHistory = (id: string) => {
-    const next = history.filter((h) => h.id !== id);
-    setHistory(next);
-    saveHistory(next);
+  const handleDeleteHistory = async (id: string) => {
+    try {
+      const res = await apiFetch(`/api/package-bills/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        alert(data.error || 'Could not delete package bill.');
+        return;
+      }
+      const data = await res.json();
+      const next = Array.isArray(data.packageBills)
+        ? data.packageBills
+        : history.filter((h) => h.id !== id);
+      setHistory(next);
+      saveHistory(next);
+    } catch {
+      alert('Network error while deleting package bill.');
+    }
   };
 
   const isCombo = packageType === 'stay_food';
@@ -434,47 +584,133 @@ export const PackageBillView: React.FC<PackageBillViewProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-3">
-              <div className="space-y-1">
-                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
-                  Persons (কজন)
-                </label>
-                <input
-                  required
-                  type="number"
-                  min={1}
-                  value={persons}
-                  onChange={(e) => setPersons(Math.max(1, parseInt(e.target.value, 10) || 1))}
-                  className="w-full h-11 px-3 rounded-lg bg-white border border-slate-300 focus:border-primary outline-none text-base font-mono font-bold text-slate-900"
-                />
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                  Person · Days · Rate Rows ({packageRows.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={handleAddPackageRow}
+                  className="h-8 px-3 rounded-lg bg-primary text-white text-xs font-bold inline-flex items-center gap-1 hover:bg-primary-hover active:scale-95 transition-all"
+                >
+                  <Plus size={14} /> Add Row
+                </button>
               </div>
-              <div className="space-y-1">
-                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
-                  Days (কদিন)
-                </label>
-                <input
-                  required
-                  type="number"
-                  min={1}
-                  value={days}
-                  onChange={(e) => setDays(Math.max(1, parseInt(e.target.value, 10) || 1))}
-                  className="w-full h-11 px-3 rounded-lg bg-white border border-slate-300 focus:border-primary outline-none text-base font-mono font-bold text-slate-900"
-                />
+
+              <div className="space-y-2.5">
+                {packageRows.map((row, idx) => {
+                  const rowSubtotal =
+                    Math.max(1, Number(row.persons) || 0) *
+                    Math.max(1, Number(row.days) || 0) *
+                    Math.max(0, Number(row.ratePerPersonPerDay) || 0);
+                  return (
+                    <div
+                      key={row.id}
+                      className="rounded-xl bg-white border border-slate-200 p-3 space-y-2.5 shadow-2xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          <span className="w-6 h-6 rounded-md bg-slate-900 text-white text-[11px] font-mono font-bold inline-flex items-center justify-center shrink-0">
+                            {idx + 1}
+                          </span>
+                          <input
+                            type="text"
+                            placeholder="Optional note (e.g. AC Room, Non-AC, Kids)"
+                            value={row.label || ''}
+                            onChange={(e) => handleUpdatePackageRow(row.id, { label: e.target.value })}
+                            className="w-full h-8 px-2.5 rounded-lg bg-slate-50 border border-slate-200 focus:bg-white focus:border-primary outline-none text-xs"
+                          />
+                        </div>
+                        {packageRows.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemovePackageRow(row.id)}
+                            className="h-8 w-8 rounded-lg inline-flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-rose-50 shrink-0"
+                            aria-label="Remove row"
+                            title="Remove row"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2.5 items-end">
+                        <div className="space-y-1">
+                          <label className="block text-[10.5px] font-bold uppercase tracking-wide text-slate-600 whitespace-nowrap">
+                            Persons
+                          </label>
+                          <input
+                            required
+                            type="number"
+                            min={1}
+                            value={row.persons}
+                            onChange={(e) =>
+                              handleUpdatePackageRow(row.id, {
+                                persons: Math.max(1, parseInt(e.target.value, 10) || 1),
+                              })
+                            }
+                            className="w-full h-11 px-2.5 rounded-lg bg-slate-50 border border-slate-300 focus:bg-white focus:border-primary outline-none text-base font-mono font-bold text-slate-900 tabular-nums"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="block text-[10.5px] font-bold uppercase tracking-wide text-slate-600 whitespace-nowrap">
+                            Days
+                          </label>
+                          <input
+                            required
+                            type="number"
+                            min={1}
+                            value={row.days}
+                            onChange={(e) =>
+                              handleUpdatePackageRow(row.id, {
+                                days: Math.max(1, parseInt(e.target.value, 10) || 1),
+                              })
+                            }
+                            className="w-full h-11 px-2.5 rounded-lg bg-slate-50 border border-slate-300 focus:bg-white focus:border-primary outline-none text-base font-mono font-bold text-slate-900 tabular-nums"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="block text-[10.5px] font-bold uppercase tracking-wide text-primary whitespace-nowrap">
+                            Rate / Head
+                          </label>
+                          <input
+                            required
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            value={row.ratePerPersonPerDay}
+                            onChange={(e) =>
+                              handleUpdatePackageRow(row.id, {
+                                ratePerPersonPerDay: Math.max(0, parseFloat(e.target.value) || 0),
+                              })
+                            }
+                            className="w-full h-11 px-2.5 rounded-lg bg-white border-2 border-primary/40 focus:border-primary outline-none text-base font-mono font-bold text-slate-900 tabular-nums"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between text-[11px] bg-slate-50 px-2.5 py-1.5 rounded-lg font-mono">
+                        <span className="text-slate-600">
+                          {row.persons} × {row.days} × ₹{Number(row.ratePerPersonPerDay || 0).toLocaleString('en-IN')}
+                        </span>
+                        <span className="font-extrabold text-slate-900">
+                          = {formatINR(rowSubtotal, 0)}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-              <div className="space-y-1">
-                <label className="text-[11px] font-bold uppercase tracking-wider text-primary">
-                  Rate / Head / Day
-                </label>
-                <input
-                  required
-                  type="number"
-                  min={0}
-                  step="0.01"
-                  value={ratePerPersonPerDay}
-                  onChange={(e) => setRatePerPersonPerDay(e.target.value)}
-                  className="w-full h-11 px-3 rounded-lg bg-white border-2 border-primary/40 focus:border-primary outline-none text-base font-mono font-bold text-slate-900"
-                />
-              </div>
+
+              <button
+                type="button"
+                onClick={handleAddPackageRow}
+                className="w-full h-10 rounded-xl border-2 border-dashed border-primary/40 bg-white hover:bg-primary/5 text-primary text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <Plus size={15} />
+                Add Another Persons / Days / Rate Row
+              </button>
             </div>
 
             <div className="space-y-1">
@@ -687,14 +923,19 @@ export const PackageBillView: React.FC<PackageBillViewProps> = ({
             </div>
 
             {/* Calculation Formula Box */}
-            <div className="rounded-xl border border-primary/25 bg-primary/5 p-3.5 text-center space-y-1">
+            <div className="rounded-xl border border-primary/25 bg-primary/5 p-3.5 text-center space-y-1.5">
               <p className="text-[11px] font-bold uppercase tracking-wider text-primary">
                 Auto Calculation
               </p>
-              <p className="text-sm sm:text-base font-mono font-extrabold text-slate-900">
-                {currentTotals.persons} Person{currentTotals.persons === 1 ? '' : 's'} × {currentTotals.days} Day{currentTotals.days === 1 ? '' : 's'} × ₹{currentTotals.rate.toLocaleString('en-IN')}
-              </p>
-              <p className="text-xl font-mono font-black text-primary">
+              <div className="space-y-1">
+                {currentTotals.lineItems.map((r, idx) => (
+                  <p key={r.id || idx} className="text-xs sm:text-sm font-mono font-bold text-slate-800">
+                    {r.label ? `${r.label}: ` : currentTotals.lineItems.length > 1 ? `#${idx + 1} ` : ''}
+                    {r.persons}P × {r.days}D × ₹{r.ratePerPersonPerDay.toLocaleString('en-IN')} = {formatINR(r.subtotal, 0)}
+                  </p>
+                ))}
+              </div>
+              <p className="text-xl font-mono font-black text-primary pt-1 border-t border-primary/15">
                 = {formatINR(currentTotals.packageSubtotal, 0)}
               </p>
               {packageDetails && (
@@ -760,12 +1001,17 @@ export const PackageBillView: React.FC<PackageBillViewProps> = ({
         </div>
       </div>
 
-      {/* Recent Package Bills History (localStorage) */}
-      {history.length > 0 && (
+      {/* Recent Package Bills History (Cloud Synced) */}
+      {(history.length > 0 || syncingHistory) && (
         <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-100 bg-slate-50 flex items-center gap-2">
-            <History size={15} className="text-slate-500" />
-            <h3 className="text-sm font-semibold text-slate-900">Recent Package Bills</h3>
+          <div className="px-5 py-3.5 border-b border-slate-100 bg-slate-50 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <History size={15} className="text-slate-500" />
+              <h3 className="text-sm font-semibold text-slate-900">Recent Package Bills</h3>
+            </div>
+            <span className="text-[11px] font-medium text-slate-500">
+              {syncingHistory ? 'Syncing...' : `${history.length} saved · Synced across staff`}
+            </span>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -792,7 +1038,17 @@ export const PackageBillView: React.FC<PackageBillViewProps> = ({
                       <td className="px-4 py-2.5 font-bold text-slate-900">{item.guestName}</td>
                       <td className="px-4 py-2.5 font-mono text-slate-700">{item.roomNumbers || '—'}</td>
                       <td className="px-4 py-2.5 font-mono text-slate-600">
-                        {item.persons}P × {item.days}D × ₹{item.ratePerPersonPerDay}
+                        {t.lineItems.length > 1 ? (
+                          <div className="space-y-0.5">
+                            {t.lineItems.map((r, i) => (
+                              <div key={r.id || i}>
+                                {r.persons}P × {r.days}D × ₹{r.ratePerPersonPerDay}
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          `${item.persons}P × ${item.days}D × ₹${item.ratePerPersonPerDay}`
+                        )}
                       </td>
                       <td className="px-4 py-2.5 text-right font-mono">
                         <span className="font-bold text-slate-900">{formatINR(t.grandTotal, 0)}</span>
@@ -807,18 +1063,21 @@ export const PackageBillView: React.FC<PackageBillViewProps> = ({
                           <button
                             type="button"
                             onClick={() => handleRedownload(item)}
-                            className="px-2.5 py-1 rounded-lg bg-slate-900 text-white font-semibold hover:bg-slate-800 inline-flex items-center gap-1"
+                            className="h-8 px-3 rounded-lg bg-slate-900 text-white font-semibold hover:bg-slate-800 inline-flex items-center gap-1"
                           >
                             <Download size={12} /> PDF
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteHistory(item.id)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50"
-                            title="Delete"
-                          >
-                            <Trash2 size={13} />
-                          </button>
+                          {canDelete && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteHistory(item.id)}
+                              className="h-8 w-8 rounded-lg inline-flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                              title="Delete"
+                              aria-label="Delete package bill"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

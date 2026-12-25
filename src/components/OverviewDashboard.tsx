@@ -15,10 +15,14 @@ import {
   CalendarCheck2,
   MessageSquareText,
   LayoutGrid,
+  BellRing,
+  MessageCircle,
+  Wallet,
 } from 'lucide-react';
-import { ActiveView, PmsBill, PmsBooking, PmsRoom } from './types';
+import { ActiveView, FolioLedgerMap, PmsBill, PmsBooking, PmsRoom } from './types';
 import { HOTEL_LOBBY_IMAGE } from './RoomImage';
 import { determineStayStage, GRID_STATUS_META } from '../utils/gridPdf';
+import { computeGroupFolioSummary } from '../utils/gst';
 
 interface OverviewDashboardProps {
   hotelName: string;
@@ -26,6 +30,7 @@ interface OverviewDashboardProps {
   rooms: PmsRoom[];
   bookings: PmsBooking[];
   bills: PmsBill[];
+  folioLedger?: FolioLedgerMap;
   todayDate: string;
   formatDate: (d: string | Date) => string;
   onNavigate: (view: ActiveView) => void;
@@ -33,6 +38,7 @@ interface OverviewDashboardProps {
   onOpenManualBill: () => void;
   onDownloadBill: (bill: PmsBill) => void;
   onInspectGuestBooking: (guestName: string) => void;
+  onOpenStayFolio?: (booking: PmsBooking) => void;
 }
 
 type RackFilter = 'all' | 'available' | 'occupied' | 'departing';
@@ -43,6 +49,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   rooms,
   bookings,
   bills,
+  folioLedger = {},
   todayDate,
   formatDate,
   onNavigate,
@@ -50,6 +57,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   onOpenManualBill,
   onDownloadBill,
   onInspectGuestBooking,
+  onOpenStayFolio,
 }) => {
   const [rackDate, setRackDate] = useState(todayDate);
   const [rackFilter, setRackFilter] = useState<RackFilter>('all');
@@ -81,6 +89,70 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
     () => new Set(departuresList.map((b) => String(b.room_number))),
     [departuresList]
   );
+
+  // Auto-detect checkout-day bookings with pending dues
+  const pendingCheckoutDues = useMemo(() => {
+    const grouped = new Map<string, PmsBooking[]>();
+    departuresList.forEach((b) => {
+      const key = b.booking_id || String(b.id);
+      const list = grouped.get(key) || [];
+      list.push(b);
+      grouped.set(key, list);
+    });
+    const dueItems: {
+      key: string;
+      leadBooking: PmsBooking;
+      guestName: string;
+      phone: string;
+      roomNumbersText: string;
+      balanceDue: number;
+    }[] = [];
+    grouped.forEach((groupRows, key) => {
+      const sorted = [...groupRows].sort((a, b) =>
+        String(a.room_number || '').localeCompare(String(b.room_number || ''), undefined, { numeric: true })
+      );
+      const lead = sorted[0];
+      const summary = computeGroupFolioSummary(sorted, folioLedger[key], 'Normal');
+      if (summary.balanceDue > 0.5) {
+        dueItems.push({
+          key,
+          leadBooking: lead,
+          guestName: String(lead.guest_name || 'Guest').trim(),
+          phone: String(lead.guest_phone || '').trim(),
+          roomNumbersText: sorted.map((r) => r.room_number).join(', '),
+          balanceDue: Math.round(summary.balanceDue),
+        });
+      }
+    });
+    return dueItems.sort((a, b) =>
+      a.roomNumbersText.localeCompare(b.roomNumbersText, undefined, { numeric: true })
+    );
+  }, [departuresList, folioLedger]);
+
+  const totalPendingCheckoutDue = useMemo(
+    () => pendingCheckoutDues.reduce((sum, item) => sum + item.balanceDue, 0),
+    [pendingCheckoutDues]
+  );
+
+  const buildDueReminderWhatsAppUrl = (item: {
+    guestName: string;
+    phone: string;
+    roomNumbersText: string;
+    balanceDue: number;
+  }) => {
+    const digits = item.phone.replace(/\D/g, '');
+    const normalizedPhone = digits.length === 10 ? `91${digits}` : digits;
+    const message = [
+      `Namaste ${item.guestName},`,
+      `Gentle reminder from ${hotelName || 'our hotel'} regarding your check-out on ${formatDate(rackDate)}.`,
+      `Room No.: ${item.roomNumbersText}`,
+      `Pending Balance Due: Rs. ${item.balanceDue.toLocaleString('en-IN')}`,
+      `Kindly settle the balance at reception during check-out. Thank you for staying with us!`,
+    ].join('\n');
+    return normalizedPhone
+      ? `https://wa.me/${normalizedPhone}?text=${encodeURIComponent(message)}`
+      : `https://wa.me/?text=${encodeURIComponent(message)}`;
+  };
 
   // Arrivals scheduled on rackDate
   const arrivalsList = useMemo(() => {
@@ -299,6 +371,101 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           </p>
         </div>
       </section>
+
+      {/* Auto-Reminder: Pending Dues on Check-Out Day */}
+      {pendingCheckoutDues.length > 0 && (
+        <section
+          aria-label="Checkout pending dues reminder"
+          className="bg-amber-50/90 border-2 border-amber-300 rounded-xl p-4 sm:p-5 space-y-3"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex items-start gap-3">
+              <span className="w-10 h-10 rounded-lg bg-amber-500 text-white flex items-center justify-center shrink-0">
+                <BellRing size={19} strokeWidth={2} />
+              </span>
+              <div>
+                <h2 className="text-sm sm:text-base font-bold text-slate-900 leading-tight">
+                  {pendingCheckoutDues.length} Check-out{pendingCheckoutDues.length === 1 ? '' : 's'} with Pending Due{' '}
+                  {rackDate === todayDate ? 'Today' : `on ${formatDate(rackDate)}`}
+                </h2>
+                <p className="text-xs text-amber-900/80 mt-0.5">
+                  Collect balance at reception before departure or send a quick WhatsApp reminder.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-3 shrink-0 pl-13 sm:pl-0">
+              <div className="text-left sm:text-right">
+                <span className="block text-[10px] font-bold uppercase tracking-wider text-amber-800">
+                  Total Pending
+                </span>
+                <span className="font-mono text-lg sm:text-xl font-black text-red-700 tabular-nums">
+                  ₹{totalPendingCheckoutDue.toLocaleString('en-IN')}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('grid_download')}
+                className="min-h-[40px] px-3 rounded-lg bg-white border border-amber-300 hover:bg-amber-100 text-xs font-bold text-slate-900 transition-colors whitespace-nowrap"
+              >
+                A4 List
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {pendingCheckoutDues.map((item) => (
+              <div
+                key={item.key}
+                className="bg-white border border-amber-200 rounded-lg p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-xs font-black bg-slate-900 text-white px-1.5 py-0.5 rounded">
+                      Rm {item.roomNumbersText}
+                    </span>
+                    <span className="text-sm font-bold text-slate-900 truncate">
+                      {item.guestName}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2.5 mt-1 text-xs">
+                    <span className="font-mono font-extrabold text-red-700 tabular-nums">
+                      Due ₹{item.balanceDue.toLocaleString('en-IN')}
+                    </span>
+                    {item.phone && (
+                      <span className="font-mono text-slate-500 tabular-nums">{item.phone}</span>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onOpenStayFolio) {
+                        onOpenStayFolio(item.leadBooking);
+                      } else {
+                        onInspectGuestBooking(item.guestName);
+                      }
+                    }}
+                    className="flex-1 sm:flex-none min-h-[40px] px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Wallet size={14} />
+                    <span>Collect</span>
+                  </button>
+                  <a
+                    href={buildDueReminderWhatsAppUrl(item)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex-1 sm:flex-none min-h-[40px] px-3 rounded-lg bg-[#16a34a] hover:bg-[#15803d] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <MessageCircle size={14} />
+                    <span>Remind</span>
+                  </a>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Easy One-Tap Quick Actions */}
       <section className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">

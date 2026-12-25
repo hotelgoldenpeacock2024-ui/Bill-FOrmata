@@ -2,7 +2,7 @@ import React from 'react';
 import {
   LayoutDashboard,
   GanttChartSquare,
-  CalendarCheck2,
+  LayoutGrid,
   ReceiptText,
   Menu,
 } from 'lucide-react';
@@ -26,9 +26,9 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
     label: string;
     icon: React.ComponentType<{ size?: number; strokeWidth?: number }>;
   }[] = [
-    { id: 'dashboard', label: 'Overview', icon: LayoutDashboard },
+    { id: 'dashboard', label: 'Home', icon: LayoutDashboard },
     { id: 'tape_chart', label: 'Tape Chart', icon: GanttChartSquare },
-    { id: 'bookings', label: 'Bookings', icon: CalendarCheck2 },
+    { id: 'grid_download', label: 'Grid & List', icon: LayoutGrid },
     { id: 'billing', label: 'Billing', icon: ReceiptText },
   ];
   const items = allItems.filter((item) => allowedViews.includes(item.id));
@@ -36,7 +36,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   return (
     <nav
       aria-label="Mobile quick navigation"
-      className="lg:hidden fixed bottom-0 inset-x-0 z-30 h-14 bg-white/95 backdrop-blur-md border-t border-slate-200 flex items-center justify-around px-1"
+      className="lg:hidden fixed bottom-0 inset-x-0 z-30 min-h-[60px] pb-[env(safe-area-inset-bottom)] bg-white/95 backdrop-blur-md border-t border-slate-200 flex items-center justify-around px-1 shadow-[0_-2px_12px_rgba(15,23,42,0.06)]"
     >
       {items.map((item) => {
         const Icon = item.icon;
@@ -44,21 +44,26 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
         return (
           <button
             key={item.id}
+            type="button"
             onClick={() => onNavigate(item.id)}
-            className={`flex flex-col items-center justify-center flex-1 h-full gap-0.5 text-[10px] font-medium transition-colors whitespace-nowrap ${
+            className={`relative flex flex-col items-center justify-center flex-1 min-h-[56px] gap-1 text-[11px] font-semibold transition-colors active:scale-95 touch-manipulation whitespace-nowrap ${
               active ? 'text-primary' : 'text-slate-500'
             }`}
           >
-            <Icon size={18} strokeWidth={active ? 2.1 : 1.75} />
+            {active && (
+              <span className="absolute top-0 inset-x-4 h-0.5 rounded-full bg-primary" />
+            )}
+            <Icon size={20} strokeWidth={active ? 2.2 : 1.8} />
             <span>{item.label}</span>
           </button>
         );
       })}
       <button
+        type="button"
         onClick={onOpenMenu}
-        className="flex flex-col items-center justify-center flex-1 h-full gap-0.5 text-[10px] font-medium text-slate-500 whitespace-nowrap"
+        className="flex flex-col items-center justify-center flex-1 min-h-[56px] gap-1 text-[11px] font-semibold text-slate-500 active:scale-95 touch-manipulation whitespace-nowrap"
       >
-        <Menu size={18} strokeWidth={1.75} />
+        <Menu size={20} strokeWidth={1.8} />
         <span>More</span>
       </button>
     </nav>

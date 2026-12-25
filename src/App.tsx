@@ -4193,6 +4193,7 @@ Thank you for choosing ${hotelSettings.hotel_name}!
               rooms={rooms}
               bookings={allBookings}
               bills={allBills}
+              folioLedger={folioLedger}
               todayDate={getLocalDateString()}
               formatDate={formatDateDDMMYYYY}
               onNavigate={(view) => setActiveView(view)}
@@ -4216,6 +4217,9 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                   setFilterStatus('all');
                   setActiveView('bookings');
                 }
+              }}
+              onOpenStayFolio={(booking) => {
+                setFolioBookingKey(booking.booking_id || String(booking.id));
               }}
             />
           ) : activeView === 'tape_chart' ? (
@@ -6091,6 +6095,7 @@ Thank you for choosing ${hotelSettings.hotel_name}!
               todayDate={getLocalDateString()}
               formatDate={formatDateDDMMYYYY}
               getBase64Image={getBase64ImageFromURL}
+              canDelete={currentUser?.role === 'MANAGING_DIRECTOR'}
             />
           </motion.div>
         ) : activeView === 'all_bills' ? (

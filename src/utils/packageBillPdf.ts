@@ -10,6 +10,14 @@ export interface PackageBillExtraItem {
   amount: number;
 }
 
+export interface PackageBillLineItem {
+  id: string;
+  label?: string;
+  persons: number;
+  days: number;
+  ratePerPersonPerDay: number;
+}
+
 export interface PackageBillRecord {
   id: string;
   billNo: string;
@@ -24,6 +32,7 @@ export interface PackageBillRecord {
   days: number;
   persons: number;
   ratePerPersonPerDay: number;
+  items?: PackageBillLineItem[];
   packageDetails: string; // e.g. "Breakfast, Lunch & Dinner" or "Room Stay + All Meals"
   extras: PackageBillExtraItem[];
   discount: number;
@@ -56,14 +65,41 @@ function fmtRs(val: number, decimals = 2): string {
   })}`;
 }
 
+export function getEffectivePackageItems(
+  bill: Pick<PackageBillRecord, 'days' | 'persons' | 'ratePerPersonPerDay' | 'items'>
+): PackageBillLineItem[] {
+  if (Array.isArray(bill.items) && bill.items.length > 0) {
+    return bill.items.map((row, idx) => ({
+      id: row.id || `PKG-ROW-${idx + 1}`,
+      label: row.label ? String(row.label).trim() : '',
+      persons: Math.max(1, Number(row.persons) || 1),
+      days: Math.max(1, Number(row.days) || 1),
+      ratePerPersonPerDay: Math.max(0, Number(row.ratePerPersonPerDay) || 0),
+    }));
+  }
+  return [
+    {
+      id: 'PKG-ROW-1',
+      label: '',
+      persons: Math.max(1, Number(bill.persons) || 1),
+      days: Math.max(1, Number(bill.days) || 1),
+      ratePerPersonPerDay: Math.max(0, Number(bill.ratePerPersonPerDay) || 0),
+    },
+  ];
+}
+
 export function computePackageBillTotals(bill: Pick<
   PackageBillRecord,
-  'days' | 'persons' | 'ratePerPersonPerDay' | 'extras' | 'discount' | 'advancePaid' | 'gstPercent'
+  'days' | 'persons' | 'ratePerPersonPerDay' | 'items' | 'extras' | 'discount' | 'advancePaid' | 'gstPercent'
 >) {
-  const days = Math.max(1, Number(bill.days) || 0);
-  const persons = Math.max(1, Number(bill.persons) || 0);
-  const rate = Math.max(0, Number(bill.ratePerPersonPerDay) || 0);
-  const packageSubtotal = days * persons * rate;
+  const effectiveItems = getEffectivePackageItems(bill).map((item) => ({
+    ...item,
+    subtotal: item.persons * item.days * item.ratePerPersonPerDay,
+  }));
+  const packageSubtotal = effectiveItems.reduce((sum, item) => sum + item.subtotal, 0);
+  const totalPersons = effectiveItems.reduce((sum, item) => sum + item.persons, 0);
+  const maxDays = effectiveItems.reduce((m, item) => Math.max(m, item.days), 1);
+  const first = effectiveItems[0];
   const extrasTotal = (bill.extras || []).reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
   const discount = Math.max(0, Number(bill.discount) || 0);
   const taxableSubtotal = Math.max(0, packageSubtotal + extrasTotal - discount);
@@ -75,9 +111,10 @@ export function computePackageBillTotals(bill: Pick<
   const balanceDue = Math.max(0, grandTotal - advancePaid);
 
   return {
-    days,
-    persons,
-    rate,
+    days: maxDays,
+    persons: totalPersons,
+    rate: first?.ratePerPersonPerDay || 0,
+    lineItems: effectiveItems,
     packageSubtotal,
     extrasTotal,
     discount,
@@ -199,11 +236,17 @@ export async function generatePackageBillPDF({
   if (bill.guestPhone) leftRows.push({ label: 'Mobile', value: bill.guestPhone, bold: true });
   if (bill.guestAddress) leftRows.push({ label: 'Address', value: bill.guestAddress });
 
+  const isMultiRow = totals.lineItems.length > 1;
   const rightRows: Array<{ label: string; value: string; bold?: boolean }> = [
     { label: 'Bill No.', value: bill.billNo, bold: true },
     { label: 'Bill Date', value: formatDate(bill.billDate) },
     { label: 'Stay Dates', value: `${formatDate(bill.checkIn)} to ${formatDate(bill.checkOut)}`, bold: true },
-    { label: 'Duration', value: `${totals.days} ${totals.days === 1 ? 'Day' : 'Days'}  •  ${totals.persons} ${totals.persons === 1 ? 'Person' : 'Persons'}` },
+    {
+      label: 'Summary',
+      value: isMultiRow
+        ? `${totals.lineItems.length} Package Rows  •  ${totals.persons} Total Persons`
+        : `${totals.days} ${totals.days === 1 ? 'Day' : 'Days'}  •  ${totals.persons} ${totals.persons === 1 ? 'Person' : 'Persons'}`,
+    },
   ];
   if (bill.roomNumbers.trim()) {
     rightRows.push({ label: 'Room No.', value: bill.roomNumbers.trim(), bold: true });
@@ -274,29 +317,32 @@ export async function generatePackageBillPDF({
 
   y += boxH + 7;
 
-  // Main Line-Item Table
-  const mainTitle = isCombo
+  // Main Line-Item Table (supports multiple Person/Days/Rate rows)
+  const baseTitle = isCombo
     ? `Stay & Food Package${bill.roomNumbers.trim() ? ` (Rooms: ${bill.roomNumbers.trim()})` : ''}`
     : `Food / Meal Package`;
-  const mainDesc = bill.packageDetails?.trim()
-    ? `${mainTitle}\nIncludes: ${bill.packageDetails.trim()}`
-    : mainTitle;
 
-  const tableRows: string[][] = [
-    [
-      '1',
-      mainDesc,
-      `${totals.persons} ${totals.persons === 1 ? 'Person' : 'Persons'}`,
-      `${totals.days} ${totals.days === 1 ? 'Day' : 'Days'}`,
-      fmtRs(totals.rate, 0),
-      fmtRs(totals.packageSubtotal, 2),
-    ],
-  ];
+  const tableRows: string[][] = totals.lineItems.map((row, idx) => {
+    const labelPart = row.label ? `${baseTitle} — ${row.label}` : baseTitle;
+    const desc =
+      idx === 0 && bill.packageDetails?.trim()
+        ? `${labelPart}\nIncludes: ${bill.packageDetails.trim()}`
+        : labelPart;
+    return [
+      String(idx + 1),
+      desc,
+      `${row.persons} ${row.persons === 1 ? 'Person' : 'Persons'}`,
+      `${row.days} ${row.days === 1 ? 'Day' : 'Days'}`,
+      fmtRs(row.ratePerPersonPerDay, 0),
+      fmtRs(row.subtotal, 2),
+    ];
+  });
 
+  const extraStartIndex = tableRows.length;
   (bill.extras || []).forEach((item, idx) => {
     if (!item.label.trim() && !(Number(item.amount) > 0)) return;
     tableRows.push([
-      String(idx + 2),
+      String(extraStartIndex + idx + 1),
       item.label.trim() || 'Extra Item',
       '—',
       '—',
@@ -338,21 +384,24 @@ export async function generatePackageBillPDF({
 
   y = (doc as any).lastAutoTable.finalY + 7;
 
-  // Transparent Formula Highlight Pill
+  // Transparent Formula Highlight Box
+  const formulaStr =
+    totals.lineItems.length === 1
+      ? `Calculation:  ${totals.lineItems[0].persons} Person${totals.lineItems[0].persons === 1 ? '' : 's'}  ×  ${totals.lineItems[0].days} Day${totals.lineItems[0].days === 1 ? '' : 's'}  ×  ${fmtRs(totals.lineItems[0].ratePerPersonPerDay, 0)}  =  ${fmtRs(totals.packageSubtotal, 0)}`
+      : `Calculation:  ${totals.lineItems
+          .map((r) => `(${r.persons}P × ${r.days}D × ${fmtRs(r.ratePerPersonPerDay, 0)} = ${fmtRs(r.subtotal, 0)})`)
+          .join('  +  ')}  =  ${fmtRs(totals.packageSubtotal, 0)}`;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.0);
+  const formulaLines = doc.splitTextToSize(formulaStr, contentW - 10);
+  const formulaBoxH = Math.max(10, 4.5 + formulaLines.length * 4.2);
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(203, 213, 225);
   doc.setLineWidth(0.3);
-  doc.roundedRect(margin, y, contentW, 10, 1.5, 1.5, 'FD');
+  doc.roundedRect(margin, y, contentW, formulaBoxH, 1.5, 1.5, 'FD');
   doc.setTextColor(51, 65, 85);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.2);
-  doc.text(
-    `Calculation:  ${totals.persons} Person${totals.persons === 1 ? '' : 's'}  ×  ${totals.days} Day${totals.days === 1 ? '' : 's'}  ×  ${fmtRs(totals.rate, 0)}  =  ${fmtRs(totals.packageSubtotal, 0)}`,
-    margin + contentW / 2,
-    y + 6.2,
-    { align: 'center' }
-  );
-  y += 16;
+  doc.text(formulaLines, margin + contentW / 2, y + 6, { align: 'center' });
+  y += formulaBoxH + 6;
 
   // Two-column Bottom: QR Left + Totals Card Right
   const leftQrW = 86;

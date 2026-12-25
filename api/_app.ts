@@ -591,6 +591,7 @@ const PROTECTED_API_PREFIXES = [
   '/guests',
   '/bills',
   '/expenses',
+  '/package-bills',
   '/ai/',
   '/whatsapp/',
   '/telegram/',
@@ -631,6 +632,9 @@ apiRouter.use(async (req, res, next) => {
   }
   if (p.startsWith('/expenses/') && method === 'DELETE' && !isMD) {
     return res.status(403).json({ error: "Only Managing Director can delete expense entries." });
+  }
+  if (p.startsWith('/package-bills/') && method === 'DELETE' && !isMD) {
+    return res.status(403).json({ error: "Only Managing Director can delete saved package bills." });
   }
   if (p === '/bookings/retrieve' && !isMD) {
     return res.status(403).json({ error: "Only Managing Director can retrieve deleted bookings." });
@@ -2186,6 +2190,133 @@ apiRouter.delete("/expenses/:id", async (req, res) => {
     res.json({ success: true, expenses: sorted });
   } catch (error: any) {
     const errInfo = handleFirestoreError(error, OperationType.DELETE, "expenses");
+    res.status(500).json({ error: JSON.stringify(errInfo) });
+  }
+});
+
+// ==========================================
+// CLOUD-SYNCED PACKAGE BILLS HISTORY
+// ==========================================
+const PACKAGE_BILLS_SETTINGS_KEY = "pms_package_bills";
+
+async function readPackageBills(): Promise<any[]> {
+  const supabase = getSupabase();
+  const { data, error } = await supabase
+    .from("settings")
+    .select("value")
+    .eq("key", PACKAGE_BILLS_SETTINGS_KEY)
+    .maybeSingle();
+
+  if (error) throw error;
+  if (!data?.value) return [];
+  try {
+    const parsed = JSON.parse(data.value);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+async function writePackageBills(items: any[]): Promise<void> {
+  const supabase = getSupabase();
+  const trimmed = items.slice(0, 100);
+  const { error } = await supabase
+    .from("settings")
+    .upsert({ key: PACKAGE_BILLS_SETTINGS_KEY, value: JSON.stringify(trimmed) }, { onConflict: "key" });
+  if (error) throw error;
+}
+
+apiRouter.get("/package-bills", async (_req, res) => {
+  try {
+    const list = await readPackageBills();
+    list.sort((a, b) => String(b.createdAt || b.billDate || "").localeCompare(String(a.createdAt || a.billDate || "")));
+    res.json(list);
+  } catch (error: any) {
+    const errInfo = handleFirestoreError(error, OperationType.LIST, "package_bills");
+    res.status(500).json({ error: JSON.stringify(errInfo) });
+  }
+});
+
+apiRouter.post("/package-bills", async (req, res) => {
+  try {
+    const body = req.body || {};
+    const guestName = String(body.guestName || "").trim();
+    if (!guestName) {
+      return res.status(400).json({ error: "Guest name is required." });
+    }
+    const id = String(body.id || `PB-${Date.now()}`).trim().slice(0, 80);
+    const packageType = body.packageType === "food_only" ? "food_only" : "stay_food";
+    const extras = Array.isArray(body.extras)
+      ? body.extras
+          .slice(0, 30)
+          .map((x: any, idx: number) => ({
+            id: String(x?.id || `EX-${idx}`).slice(0, 60),
+            label: String(x?.label || "").trim().slice(0, 120),
+            amount: Math.max(0, Number(x?.amount) || 0),
+          }))
+          .filter((x: any) => x.label || x.amount > 0)
+      : [];
+
+    const rawItems = Array.isArray(body.items) ? body.items.slice(0, 30) : [];
+    const items = rawItems.map((row: any, idx: number) => ({
+      id: String(row?.id || `PKG-ROW-${idx + 1}`).slice(0, 60),
+      label: String(row?.label || "").trim().slice(0, 120),
+      persons: Math.max(1, Number(row?.persons) || 1),
+      days: Math.max(1, Number(row?.days) || 1),
+      ratePerPersonPerDay: Math.max(0, Number(row?.ratePerPersonPerDay) || 0),
+    }));
+
+    const staffUser = (req as any).staffUser;
+    const record = {
+      id,
+      billNo: String(body.billNo || "").trim().slice(0, 60) || `PKG-${Date.now()}`,
+      billDate: String(body.billDate || "").trim().slice(0, 20),
+      packageType,
+      guestName: guestName.slice(0, 150),
+      guestPhone: String(body.guestPhone || "").trim().slice(0, 40),
+      guestAddress: String(body.guestAddress || "").trim().slice(0, 300),
+      roomNumbers: String(body.roomNumbers || "").trim().slice(0, 120),
+      checkIn: String(body.checkIn || "").trim().slice(0, 20),
+      checkOut: String(body.checkOut || "").trim().slice(0, 20),
+      days: Math.max(1, Number(body.days) || (items[0]?.days ?? 1)),
+      persons: Math.max(1, Number(body.persons) || (items[0]?.persons ?? 1)),
+      ratePerPersonPerDay: Math.max(0, Number(body.ratePerPersonPerDay) || (items[0]?.ratePerPersonPerDay ?? 0)),
+      ...(items.length > 0 ? { items } : {}),
+      packageDetails: String(body.packageDetails || "").trim().slice(0, 200),
+      extras,
+      discount: Math.max(0, Number(body.discount) || 0),
+      advancePaid: Math.max(0, Number(body.advancePaid) || 0),
+      gstPercent: Math.max(0, Math.min(28, Number(body.gstPercent) || 0)),
+      notes: String(body.notes || "").trim().slice(0, 400),
+      createdAt: String(body.createdAt || new Date().toISOString()),
+      createdBy: staffUser?.label || String(body.createdBy || "Staff").slice(0, 80),
+    };
+
+    const existing = await readPackageBills();
+    const deduped = existing.filter((b) => b.id !== record.id);
+    const updated = [record, ...deduped].slice(0, 100);
+    await writePackageBills(updated);
+    broadcast({ type: "PACKAGE_BILLS_UPDATED" });
+    res.json({ success: true, item: record, packageBills: updated });
+  } catch (error: any) {
+    const errInfo = handleFirestoreError(error, OperationType.CREATE, "package_bills");
+    res.status(500).json({ error: JSON.stringify(errInfo) });
+  }
+});
+
+apiRouter.delete("/package-bills/:id", async (req, res) => {
+  try {
+    const targetId = String(req.params.id || "").trim();
+    const existing = await readPackageBills();
+    const filtered = existing.filter((b) => b.id !== targetId);
+    if (filtered.length === existing.length) {
+      return res.status(404).json({ error: "Package bill not found." });
+    }
+    await writePackageBills(filtered);
+    broadcast({ type: "PACKAGE_BILLS_UPDATED" });
+    res.json({ success: true, packageBills: filtered });
+  } catch (error: any) {
+    const errInfo = handleFirestoreError(error, OperationType.DELETE, "package_bills");
     res.status(500).json({ error: JSON.stringify(errInfo) });
   }
 });

@@ -15,7 +15,7 @@ import {
   LogIn,
   LogOut,
 } from 'lucide-react';
-import { CheckInOutLedgerView } from './CheckInOutLedgerView';
+import { CheckInOutLedgerView, LedgerViewMode } from './CheckInOutLedgerView';
 import { FolioLedgerMap, PmsBooking, PmsRoom } from './types';
 import {
   buildDailyRoomGrid,
@@ -61,9 +61,9 @@ export const GridDownloadView: React.FC<GridDownloadViewProps> = ({
   onOpenStayFolio,
   onQuickBookRoom,
 }) => {
-  const [subTab, setSubTab] = useState<'grid' | 'checkins' | 'checkouts'>('grid');
-  const [checkInDate, setCheckInDate] = useState<string>(todayDate);
-  const [checkOutDate, setCheckOutDate] = useState<string>(todayDate);
+  const [subTab, setSubTab] = useState<'grid' | 'inout'>('grid');
+  const [ledgerMode, setLedgerMode] = useState<LedgerViewMode>('both');
+  const [ledgerDate, setLedgerDate] = useState<string>(todayDate);
 
   const [fromDate, setFromDate] = useState<string>(todayDate);
   const [toDate, setToDate] = useState<string>(shiftIsoDate(todayDate, 2));
@@ -77,22 +77,22 @@ export const GridDownloadView: React.FC<GridDownloadViewProps> = ({
   const checkInsCount = useMemo(() => {
     const keys = new Set<string>();
     bookings.forEach((b) => {
-      if (b.status === 'confirmed' && String(b.check_in || '').split('T')[0] === checkInDate) {
+      if (b.status === 'confirmed' && String(b.check_in || '').split('T')[0] === ledgerDate) {
         keys.add(b.booking_id || String(b.id));
       }
     });
     return keys.size;
-  }, [bookings, checkInDate]);
+  }, [bookings, ledgerDate]);
 
   const checkOutsCount = useMemo(() => {
     const keys = new Set<string>();
     bookings.forEach((b) => {
-      if (b.status === 'confirmed' && String(b.check_out || '').split('T')[0] === checkOutDate) {
+      if (b.status === 'confirmed' && String(b.check_out || '').split('T')[0] === ledgerDate) {
         keys.add(b.booking_id || String(b.id));
       }
     });
     return keys.size;
-  }, [bookings, checkOutDate]);
+  }, [bookings, ledgerDate]);
 
   const rawRangeCount = useMemo(() => {
     if (!fromDate || !toDate) return 0;
@@ -201,7 +201,7 @@ export const GridDownloadView: React.FC<GridDownloadViewProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Mode Switcher: Floor Grid | Today's Check-Ins | Today's Check-Outs */}
+      {/* Mode Switcher: Floor Grid | Check-In & Check-Out (1 A4 Page) */}
       <div className="flex flex-wrap items-center gap-2 p-1.5 bg-white border border-slate-200 rounded-xl w-fit print:hidden">
         <button
           type="button"
@@ -217,47 +217,39 @@ export const GridDownloadView: React.FC<GridDownloadViewProps> = ({
         </button>
         <button
           type="button"
-          onClick={() => setSubTab('checkins')}
+          onClick={() => {
+            setSubTab('inout');
+            setLedgerMode('both');
+          }}
           className={`h-9 px-3.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors ${
-            subTab === 'checkins'
-              ? 'bg-[#be185d] text-white shadow-xs'
-              : 'text-slate-600 hover:bg-pink-50 hover:text-[#9d174d]'
+            subTab === 'inout'
+              ? 'bg-slate-900 text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
           }`}
         >
-          <LogIn size={15} />
-          <span>Today&apos;s Check-Ins</span>
+          <LogIn size={15} className={subTab === 'inout' ? 'text-pink-300' : 'text-[#be185d]'} />
+          <span>Check-In &amp; Check-Out</span>
           <span
             className={`px-1.5 py-0.5 rounded-md text-[11px] font-mono font-bold leading-none ${
-              subTab === 'checkins' ? 'bg-white/25 text-white' : 'bg-pink-100 text-[#9d174d]'
+              subTab === 'inout' ? 'bg-pink-500/30 text-pink-100' : 'bg-pink-100 text-[#9d174d]'
             }`}
           >
-            {checkInsCount}
+            IN {checkInsCount}
           </span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setSubTab('checkouts')}
-          className={`h-9 px-3.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors ${
-            subTab === 'checkouts'
-              ? 'bg-[#c2410c] text-white shadow-xs'
-              : 'text-slate-600 hover:bg-orange-50 hover:text-[#9a3412]'
-          }`}
-        >
-          <LogOut size={15} />
-          <span>Today&apos;s Check-Outs</span>
           <span
             className={`px-1.5 py-0.5 rounded-md text-[11px] font-mono font-bold leading-none ${
-              subTab === 'checkouts' ? 'bg-white/25 text-white' : 'bg-orange-100 text-[#9a3412]'
+              subTab === 'inout' ? 'bg-orange-500/30 text-orange-100' : 'bg-orange-100 text-[#9a3412]'
             }`}
           >
-            {checkOutsCount}
+            OUT {checkOutsCount}
           </span>
         </button>
       </div>
 
-      {subTab === 'checkins' ? (
+      {subTab === 'inout' ? (
         <CheckInOutLedgerView
-          kind="checkin"
+          kind={ledgerMode}
+          onChangeKind={setLedgerMode}
           hotelName={hotelName}
           hotelAddress={hotelAddress}
           hotelPhone={hotelPhone}
@@ -265,22 +257,8 @@ export const GridDownloadView: React.FC<GridDownloadViewProps> = ({
           bookings={bookings}
           folioLedger={folioLedger}
           todayDate={todayDate}
-          selectedDate={checkInDate}
-          onChangeDate={setCheckInDate}
-          onOpenStayFolio={onOpenStayFolio}
-        />
-      ) : subTab === 'checkouts' ? (
-        <CheckInOutLedgerView
-          kind="checkout"
-          hotelName={hotelName}
-          hotelAddress={hotelAddress}
-          hotelPhone={hotelPhone}
-          rooms={rooms}
-          bookings={bookings}
-          folioLedger={folioLedger}
-          todayDate={todayDate}
-          selectedDate={checkOutDate}
-          onChangeDate={setCheckOutDate}
+          selectedDate={ledgerDate}
+          onChangeDate={setLedgerDate}
           onOpenStayFolio={onOpenStayFolio}
         />
       ) : (
