@@ -758,48 +758,193 @@ export async function generateMoneyReceiptPDF({
   const ackLines = doc.splitTextToSize(ack, contentW);
   doc.text(ackLines, margin, y + 2);
 
-  // ---- SIGNATURE SECTION (Anchored near bottom of A4) ----
-  const sigBaseY = Math.max(y + 28, pageH - 30);
+  // ---- GUEST COPY SIGNATURES (compact, leaves bottom strip for tear-off Office Copy) ----
+  const sigBaseY = y + 18;
 
   // Left: Guest Signature
   doc.setDrawColor(148, 163, 184);
   doc.setLineWidth(0.35);
   doc.line(margin + 4, sigBaseY, margin + 62, sigBaseY);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8);
+  doc.setFontSize(7.8);
   doc.setTextColor(30, 41, 59);
-  doc.text('Guest / Payer Signature', margin + 33, sigBaseY + 4.5, { align: 'center' });
+  doc.text('Guest / Payer Signature', margin + 33, sigBaseY + 4.1, { align: 'center' });
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.1);
+  doc.setFontSize(6.9);
   doc.setTextColor(100, 116, 139);
-  doc.text(`Date: ${formatDate(isNaN(issueDate.getTime()) ? new Date() : issueDate)}`, margin + 33, sigBaseY + 8.3, { align: 'center' });
+  doc.text(`Date: ${formatDate(isNaN(issueDate.getTime()) ? new Date() : issueDate)}`, margin + 33, sigBaseY + 7.5, { align: 'center' });
 
   // Right: Authorized Signatory (blank line for manual signature only)
   doc.line(pageW - margin - 62, sigBaseY, pageW - margin - 4, sigBaseY);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8);
+  doc.setFontSize(7.8);
   doc.setTextColor(30, 41, 59);
-  doc.text('Authorized Signatory', pageW - margin - 33, sigBaseY + 4.5, { align: 'center' });
+  doc.text('Authorized Signatory', pageW - margin - 33, sigBaseY + 4.1, { align: 'center' });
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.1);
+  doc.setFontSize(6.9);
   doc.setTextColor(100, 116, 139);
-  doc.text(`For ${hotelSettings.hotel_name || 'Hotel'}`, pageW - margin - 33, sigBaseY + 8.3, { align: 'center' });
+  doc.text(`For ${hotelSettings.hotel_name || 'Hotel'}`, pageW - margin - 33, sigBaseY + 7.5, { align: 'center' });
 
-  // Footer strip
-  doc.setDrawColor(226, 232, 240);
-  doc.setLineWidth(0.25);
-  doc.line(margin, pageH - 16, pageW - margin, pageH - 16);
+  // Guest Copy mini footer
+  const guestFooterY = sigBaseY + 11.5;
   doc.setFont('helvetica', 'italic');
-  doc.setFontSize(7.2);
+  doc.setFontSize(6.7);
   doc.setTextColor(100, 116, 139);
   doc.text(
-    `This is a computer-generated Money Receipt  •  ${hotelSettings.hotel_name || 'Hotel'}${
+    `GUEST COPY  •  Computer-generated Money Receipt  •  ${hotelSettings.hotel_name || 'Hotel'}${
       hotelSettings.contact_info ? `  •  ${hotelSettings.contact_info}` : ''
     }`,
     pageW / 2,
-    pageH - 12,
+    guestFooterY,
     { align: 'center' }
   );
+
+  // ---- TEAR-OFF CUT LINE + COMPACT OFFICE COPY (FOR CASH / UPI ACCOUNTS) ----
+  const slipHeight = 49;
+  let cutY = Math.max(guestFooterY + 6, pageH - slipHeight - 16);
+  if (cutY + slipHeight + 10 > pageH) {
+    doc.addPage();
+    drawPageFrame();
+    cutY = 20;
+  }
+
+  // Dashed cut line spanning across full width
+  doc.setDrawColor(100, 116, 139);
+  doc.setLineWidth(0.45);
+  doc.setLineDashPattern([3, 2], 0);
+  doc.line(margin - 3, cutY, pageW - margin + 3, cutY);
+  doc.setLineDashPattern([], 0);
+
+  // Small drawn scissor mark on left side of cut line
+  doc.setDrawColor(71, 85, 105);
+  doc.setLineWidth(0.35);
+  doc.circle(margin + 2.2, cutY - 1.3, 1.0);
+  doc.circle(margin + 2.2, cutY + 1.3, 1.0);
+  doc.line(margin + 3.1, cutY - 0.9, margin + 6.6, cutY + 1.1);
+  doc.line(margin + 3.1, cutY + 0.9, margin + 6.6, cutY - 1.1);
+
+  // Centered Cut Here pill
+  const cutLabel = 'CUT HERE  —  OFFICE COPY (CASH / UPI ACCOUNTS SLIP)';
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(6.6);
+  const cutLabelW = doc.getTextWidth(cutLabel) + 6;
+  doc.setFillColor(255, 255, 255);
+  doc.rect((pageW - cutLabelW) / 2, cutY - 2.6, cutLabelW, 5.2, 'F');
+  doc.setTextColor(71, 85, 105);
+  doc.text(cutLabel, pageW / 2, cutY + 0.9, { align: 'center' });
+
+  // Bottom Office Copy Box
+  const slipY = cutY + 4.5;
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(148, 163, 184);
+  doc.setLineWidth(0.4);
+  doc.roundedRect(margin, slipY, contentW, slipHeight, 1.5, 1.5, 'FD');
+
+  // Office Copy Header Band
+  doc.setFillColor(...theme.rgb);
+  doc.rect(margin, slipY, contentW, 6.8, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.8);
+  doc.text(
+    `OFFICE COPY  •  ${(hotelSettings.hotel_name || 'HOTEL').toUpperCase()}`,
+    margin + 3.5,
+    slipY + 4.6
+  );
+  doc.setFontSize(7.2);
+  doc.text(
+    `Receipt: ${receiptNo}  |  Date: ${formatDate(isNaN(issueDate.getTime()) ? new Date() : issueDate)}  |  ${mode === 'GST' ? 'GST' : 'NON-GST'}`,
+    pageW - margin - 3.5,
+    slipY + 4.6,
+    { align: 'right' }
+  );
+
+  // Inner 2-column split inside Office Copy
+  const slipMidX = margin + 101;
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.3);
+  doc.line(slipMidX, slipY + 8.5, slipMidX, slipY + slipHeight - 9.5);
+
+  // Left: Compact summary of Guest, Room, Dates, Amenities/Plan
+  const slipLeftLines: Array<[string, string]> = [
+    ['Guest', `${leadBooking.guest_name || '-'}${leadBooking.guest_phone ? `  (${leadBooking.guest_phone})` : ''}`],
+    ['Rooms', `${totalRooms} Rm: ${roomNumbersList}  |  ID: ${leadBooking.booking_id || leadBooking.id}`],
+    ['Dates', `${formatDate(leadBooking.check_in)} to ${formatDate(leadBooking.check_out)} (${nights}N)`],
+    [
+      'Plan',
+      `${(leadBooking.plan || 'Only Room')}  •  ${activeGroup
+        .map((b) => (b as any).ac_type || roomAcTypes[b.room_id] || 'Non-AC')
+        .filter((v, i, arr) => arr.indexOf(v) === i)
+        .join('/')}`,
+    ],
+  ];
+  let sly = slipY + 12.2;
+  slipLeftLines.forEach(([lbl, val]) => {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.2);
+    doc.setTextColor(100, 116, 139);
+    doc.text(`${lbl}:`, margin + 3.5, sly);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(15, 23, 42);
+    const trimmed = doc.splitTextToSize(val, 80)[0] || val;
+    doc.text(trimmed, margin + 16.5, sly);
+    sly += 5.4;
+  });
+
+  // Right: Amount Summary + Cash / UPI / Card Accounting Checkboxes
+  const sx = slipMidX + 3.5;
+  const sRightEdge = pageW - margin - 3.5;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.2);
+  doc.setTextColor(71, 85, 105);
+  doc.text('Grand Total:', sx, slipY + 12.2);
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(15, 23, 42);
+  doc.text(fmtRs(summary.grandTotal, 0), sRightEdge, slipY + 12.2, { align: 'right' });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(71, 85, 105);
+  doc.text('Prior Paid:', sx, slipY + 17.2);
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(4, 120, 87);
+  doc.text(fmtRs(summary.totalPaid, 0), sRightEdge, slipY + 17.2, { align: 'right' });
+
+  // Highlighted Due / Settled line
+  doc.setFillColor(summary.balanceDue > 0 ? 254 : 236, summary.balanceDue > 0 ? 242 : 253, summary.balanceDue > 0 ? 242 : 245);
+  doc.setDrawColor(summary.balanceDue > 0 ? 220 : 4, summary.balanceDue > 0 ? 38 : 120, summary.balanceDue > 0 ? 38 : 87);
+  doc.setLineWidth(0.35);
+  doc.roundedRect(sx, slipY + 19.6, sRightEdge - sx, 6.2, 1, 1, 'FD');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.5);
+  doc.setTextColor(summary.balanceDue > 0 ? 153 : 4, summary.balanceDue > 0 ? 27 : 120, summary.balanceDue > 0 ? 27 : 87);
+  doc.text(summary.balanceDue > 0 ? 'DUE AMOUNT:' : 'STATUS:', sx + 2, slipY + 23.8);
+  doc.text(
+    summary.balanceDue > 0 ? fmtRs(summary.balanceDue, 0) : 'PAID IN FULL',
+    sRightEdge - 2,
+    slipY + 23.8,
+    { align: 'right' }
+  );
+
+  // Payment Mode Accounting Checkboxes (Cash / UPI / Card)
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(6.9);
+  doc.setTextColor(30, 41, 59);
+  doc.text('Payment Mode:  [ ] Cash   [ ] UPI   [ ] Card / Bank', sx, slipY + 30.8);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(6.8);
+  doc.setTextColor(71, 85, 105);
+  doc.text('Cash Rs._________   UPI Rs._________   Txn:___________', sx, slipY + 35.8);
+
+  // Bottom bar inside Office Copy: Received By & Guest Sign
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.25);
+  doc.line(margin + 2.5, slipY + slipHeight - 8.5, pageW - margin - 2.5, slipY + slipHeight - 8.5);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(6.9);
+  doc.setTextColor(51, 65, 85);
+  doc.text('Received By (Staff): _______________________', margin + 3.5, slipY + slipHeight - 3.2);
+  doc.text('Time: ______________', pageW / 2 - 4, slipY + slipHeight - 3.2);
+  doc.text('Guest Sign: ______________________', pageW - margin - 3.5, slipY + slipHeight - 3.2, { align: 'right' });
 
   // Download PDF
   const safeGuest = (leadBooking.guest_name || 'Guest').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');

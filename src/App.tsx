@@ -82,6 +82,11 @@ import {
 } from './components/types';
 import { computeGroupFolioSummary, formatINR, getGroupAdvancePayment } from './utils/gst';
 import { generateMoneyReceiptPDF } from './utils/moneyReceiptPdf';
+import {
+  generatePackageBillPDF,
+  PackageBillLineItem,
+  PackageBillRecord,
+} from './utils/packageBillPdf';
 import { apiFetch, setApiAuthToken, setApiUnauthorizedHandler } from './utils/apiFetch';
 
 const getBase64ImageFromURL = (url: string): Promise<string> => {
@@ -242,6 +247,7 @@ export default function App() {
       whatsapp_link: string;
       message_preview: string;
     };
+    packageBill?: PackageBillRecord;
   } | null>(null);
   const [activeView, setActiveView] = useState<ActiveView>('dashboard');
   const [billingTab, setBillingTab] = useState<'gst' | 'normal'>('gst');
@@ -1083,6 +1089,11 @@ export default function App() {
   const [editBookingError, setEditBookingError] = useState('');
   const [updatingBooking, setUpdatingBooking] = useState(false);
   const [selectedPlan, setSelectedPlan] = useState('Only Room');
+  const [bookingPackageRows, setBookingPackageRows] = useState<PackageBillLineItem[]>([
+    { id: 'BR-1', label: '', persons: 2, days: 1, ratePerPersonPerDay: 1000 },
+  ]);
+  const [bookingPackageDetails, setBookingPackageDetails] = useState('Room Stay + Breakfast, Lunch & Dinner');
+  const [applyPackageAsRoomRate, setApplyPackageAsRoomRate] = useState(true);
 
   const calculateNights = (start: string, end: string) => {
     if (!start || !end) return 0;
@@ -2021,6 +2032,30 @@ export default function App() {
   const handleBooking = async () => {
     if (selectedRoomIds.length === 0 || !guestName) return;
 
+    const isPackagePlan =
+      selectedPlan === 'Food Package' || selectedPlan === 'Stay + Food Package';
+    const isStayFoodPlan = selectedPlan === 'Stay + Food Package';
+    const bookingNights = calculateNights(checkIn, checkOut) || 1;
+    const cleanedPkgRows: PackageBillLineItem[] = bookingPackageRows.map((r) => ({
+      id: r.id,
+      label: (r.label || '').trim(),
+      persons: Math.max(1, Number(r.persons) || 1),
+      days: Math.max(1, Number(r.days) || 1),
+      ratePerPersonPerDay: Math.max(0, Number(r.ratePerPersonPerDay) || 0),
+    }));
+    const packageTotal = isPackagePlan
+      ? cleanedPkgRows.reduce((s, r) => s + r.persons * r.days * r.ratePerPersonPerDay, 0)
+      : 0;
+
+    // For Stay + Food Package (when enabled), distribute total cleanly across selected rooms & nights
+    const effectivePrices: Record<number, number> = { ...customPrices };
+    if (isStayFoodPlan && applyPackageAsRoomRate && packageTotal > 0 && selectedRoomIds.length > 0) {
+      const perRoomNight = Math.round(packageTotal / (selectedRoomIds.length * bookingNights));
+      selectedRoomIds.forEach((rid) => {
+        effectivePrices[rid] = perRoomNight;
+      });
+    }
+
     setLoading(true);
     try {
       const res = await apiFetch('/api/bookings', {
@@ -2039,7 +2074,7 @@ export default function App() {
           plan: selectedPlan,
           adults,
           children,
-          custom_prices: customPrices,
+          custom_prices: effectivePrices,
           advance_payment: parseFloat(advancePayment) || 0,
           guest_gst: guestGST,
           guest_address: guestAddress,
@@ -2064,6 +2099,69 @@ export default function App() {
         const bookedRooms = rooms.filter(r => selectedRoomIds.includes(r.id));
         setLastBookedRooms(bookedRooms);
         const bookingId = data.booking_id || `LS-${Math.floor(Math.random() * 90000) + 10000}`;
+
+        // Attach package charges/notes to the booking folio (zero double-counting!)
+        let createdPkgRecord: PackageBillRecord | undefined;
+        if (isPackagePlan && packageTotal > 0) {
+          const roomNumsText = bookedRooms
+            .map((r) => r.room_number)
+            .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+            .join(', ');
+          const pkgNote = cleanedPkgRows
+            .map((r) => `${r.label ? `${r.label}: ` : ''}${r.persons}P×${r.days}D×₹${r.ratePerPersonPerDay}`)
+            .join(' + ');
+
+          const shouldAddExtraCharge =
+            selectedPlan === 'Food Package' || (isStayFoodPlan && !applyPackageAsRoomRate);
+          if (shouldAddExtraCharge) {
+            const nextFolio: StayFolio = {
+              booking_id: bookingId,
+              charges: cleanedPkgRows.map((r, i) => ({
+                id: `PKG-${Date.now()}-${i}`,
+                date: checkIn,
+                category: 'Room Service' as const,
+                description: `${selectedPlan}${r.label ? ` (${r.label})` : ''} — ${r.persons}P × ${r.days}D × ₹${r.ratePerPersonPerDay}${bookingPackageDetails ? ` · ${bookingPackageDetails}` : ''}`,
+                qty: r.persons * r.days,
+                unit_price: r.ratePerPersonPerDay,
+                gst_rate: 0 as const,
+              })),
+              payments: [],
+              updated_at: new Date().toISOString(),
+            };
+            saveFolioToDb(bookingId, nextFolio);
+          }
+
+          // Save matching cloud Package Bill record
+          createdPkgRecord = {
+            id: `PB-${Date.now()}`,
+            billNo: `${isStayFoodPlan ? 'PKG' : 'FOOD'}-${checkIn.replace(/-/g, '').slice(2)}-${Math.floor(100 + Math.random() * 900)}`,
+            billDate: getLocalDateString(),
+            packageType: isStayFoodPlan ? 'stay_food' : 'food_only',
+            guestName: guestName.trim(),
+            guestPhone: guestPhone.trim(),
+            guestAddress: guestAddress.trim(),
+            roomNumbers: roomNumsText,
+            checkIn,
+            checkOut,
+            days: cleanedPkgRows[0]?.days || bookingNights,
+            persons: cleanedPkgRows.reduce((s, r) => s + r.persons, 0),
+            ratePerPersonPerDay: cleanedPkgRows[0]?.ratePerPersonPerDay || 0,
+            items: cleanedPkgRows,
+            packageDetails: bookingPackageDetails.trim(),
+            extras: [],
+            discount: 0,
+            advancePaid: parseFloat(advancePayment) || 0,
+            gstPercent: 0,
+            notes: `Booking ID: ${bookingId}`,
+            createdAt: new Date().toISOString(),
+          };
+          apiFetch('/api/package-bills', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(createdPkgRecord),
+          }).catch(() => {});
+        }
+
         setLastBookingDetails({
           guestName,
           guestEmail,
@@ -2076,8 +2174,9 @@ export default function App() {
           children,
           advancePayment: parseFloat(advancePayment) || 0,
           bookingId,
-          bookedPrices: { ...customPrices },
-          whatsappStatus: data.whatsapp_status
+          bookedPrices: effectivePrices,
+          whatsappStatus: data.whatsapp_status,
+          packageBill: createdPkgRecord,
         });
         setWaResendFeedback(null);
         setBookingSuccess(true);
@@ -2095,6 +2194,7 @@ export default function App() {
         setAdvancePayment('0');
         setAdults(1);
         setChildren(0);
+        setBookingPackageRows([{ id: `BR-${Date.now()}`, label: '', persons: 2, days: 1, ratePerPersonPerDay: 1000 }]);
         setPhoneLookupResult(null);
         setShowPastStays(false);
       }
@@ -4661,24 +4761,238 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                             </div>
                           </div>
 
-                          <div className="space-y-2">
+                          <div className="space-y-3">
                             <label className="text-xs font-bold uppercase tracking-wider text-black/40 flex items-center gap-2">
                               <Filter size={14} /> Select Plan
                             </label>
-                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                              {(['Only Room', 'Room With Breakfast', 'Food Package'] as const).map((p) => (
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                              {(['Only Room', 'Room With Breakfast', 'Food Package', 'Stay + Food Package'] as const).map((p) => (
                                 <button
+                                  type="button"
                                   key={p}
-                                  onClick={() => setSelectedPlan(p)}
-                                  className={`h-12 rounded-xl text-[10px] font-bold border transition-all flex flex-col items-center justify-center gap-1 leading-tight text-center px-1 ${selectedPlan === p ? 'bg-primary text-white border-primary shadow-md' : 'bg-white text-black/60 border-black/5 hover:border-primary'}`}
+                                  onClick={() => {
+                                    setSelectedPlan(p);
+                                    const n = calculateNights(checkIn, checkOut) || 1;
+                                    if (p === 'Food Package') {
+                                      setBookingPackageDetails('Breakfast, Lunch & Dinner');
+                                      setBookingPackageRows((prev) =>
+                                        prev.length === 1
+                                          ? [{ ...prev[0], persons: Math.max(1, adults), days: n, ratePerPersonPerDay: prev[0].ratePerPersonPerDay === 1000 ? 400 : prev[0].ratePerPersonPerDay }]
+                                          : prev
+                                      );
+                                    } else if (p === 'Stay + Food Package') {
+                                      setBookingPackageDetails('Room Stay + Breakfast, Lunch & Dinner');
+                                      setBookingPackageRows((prev) =>
+                                        prev.length === 1
+                                          ? [{ ...prev[0], persons: Math.max(1, adults), days: n, ratePerPersonPerDay: prev[0].ratePerPersonPerDay === 400 ? 1000 : prev[0].ratePerPersonPerDay }]
+                                          : prev
+                                      );
+                                    }
+                                  }}
+                                  className={`min-h-[52px] px-2 rounded-xl text-[10.5px] font-bold border transition-all flex flex-col items-center justify-center gap-1 leading-tight text-center ${
+                                    selectedPlan === p
+                                      ? 'bg-primary text-white border-primary shadow-md'
+                                      : 'bg-white text-black/65 border-black/10 hover:border-primary'
+                                  }`}
                                 >
                                   {p === 'Only Room' && <Bed size={14} />}
                                   {p === 'Room With Breakfast' && <Coffee size={14} />}
                                   {p === 'Food Package' && <PackageIcon size={14} />}
-                                  {p}
+                                  {p === 'Stay + Food Package' && <FileText size={14} />}
+                                  <span>{p}</span>
                                 </button>
                               ))}
                             </div>
+
+                            {(selectedPlan === 'Food Package' || selectedPlan === 'Stay + Food Package') && (
+                              <div className="rounded-2xl border-2 border-primary/25 bg-primary/5 p-3.5 sm:p-4 space-y-3">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div>
+                                    <p className="text-xs font-extrabold uppercase tracking-wider text-primary">
+                                      {selectedPlan} Calculator
+                                    </p>
+                                    <p className="text-[11px] text-slate-600">
+                                      {selectedPlan === 'Stay + Food Package'
+                                        ? 'Enter Persons × Days × Rate/Head (add extra rows for different rates)'
+                                        : 'Food package amount will be added directly to the guest Folio'}
+                                    </p>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setBookingPackageRows((prev) => [
+                                        ...prev,
+                                        {
+                                          id: `BR-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                                          label: '',
+                                          persons: 2,
+                                          days: calculateNights(checkIn, checkOut) || 1,
+                                          ratePerPersonPerDay: selectedPlan === 'Stay + Food Package' ? 1000 : 400,
+                                        },
+                                      ])
+                                    }
+                                    className="h-8 px-3 rounded-lg bg-primary text-white text-xs font-bold inline-flex items-center gap-1 hover:bg-primary-hover"
+                                  >
+                                    <Plus size={14} /> Add Row
+                                  </button>
+                                </div>
+
+                                <div className="space-y-2.5">
+                                  {bookingPackageRows.map((row, idx) => {
+                                    const rowAmt =
+                                      Math.max(1, Number(row.persons) || 0) *
+                                      Math.max(1, Number(row.days) || 0) *
+                                      Math.max(0, Number(row.ratePerPersonPerDay) || 0);
+                                    return (
+                                      <div
+                                        key={row.id}
+                                        className="rounded-xl bg-white border border-slate-200 p-3 space-y-2"
+                                      >
+                                        <div className="flex items-center gap-2">
+                                          <span className="w-6 h-6 rounded-md bg-slate-900 text-white text-[10px] font-mono font-bold inline-flex items-center justify-center shrink-0">
+                                            {idx + 1}
+                                          </span>
+                                          <input
+                                            type="text"
+                                            placeholder="Optional note (e.g. AC Room, Kids, Veg)"
+                                            value={row.label || ''}
+                                            onChange={(e) =>
+                                              setBookingPackageRows((prev) =>
+                                                prev.map((r) => (r.id === row.id ? { ...r, label: e.target.value } : r))
+                                              )
+                                            }
+                                            className="flex-1 h-8 px-2.5 rounded-lg bg-slate-50 border border-slate-200 focus:bg-white focus:border-primary outline-none text-xs"
+                                          />
+                                          {bookingPackageRows.length > 1 && (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setBookingPackageRows((prev) => prev.filter((r) => r.id !== row.id))
+                                              }
+                                              className="h-8 w-8 rounded-lg inline-flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                                              aria-label="Remove package row"
+                                            >
+                                              <Trash2 size={14} />
+                                            </button>
+                                          )}
+                                        </div>
+
+                                        <div className="grid grid-cols-3 gap-2 items-end">
+                                          <div className="space-y-1">
+                                            <label className="block text-[10px] font-bold uppercase text-slate-600 whitespace-nowrap">
+                                              Persons
+                                            </label>
+                                            <input
+                                              type="number"
+                                              min={1}
+                                              value={row.persons}
+                                              onChange={(e) =>
+                                                setBookingPackageRows((prev) =>
+                                                  prev.map((r) =>
+                                                    r.id === row.id
+                                                      ? { ...r, persons: Math.max(1, parseInt(e.target.value, 10) || 1) }
+                                                      : r
+                                                  )
+                                                )
+                                              }
+                                              className="w-full h-10 px-2 rounded-lg bg-slate-50 border border-slate-300 focus:bg-white focus:border-primary outline-none text-sm font-mono font-bold tabular-nums"
+                                            />
+                                          </div>
+                                          <div className="space-y-1">
+                                            <label className="block text-[10px] font-bold uppercase text-slate-600 whitespace-nowrap">
+                                              Days
+                                            </label>
+                                            <input
+                                              type="number"
+                                              min={1}
+                                              value={row.days}
+                                              onChange={(e) =>
+                                                setBookingPackageRows((prev) =>
+                                                  prev.map((r) =>
+                                                    r.id === row.id
+                                                      ? { ...r, days: Math.max(1, parseInt(e.target.value, 10) || 1) }
+                                                      : r
+                                                  )
+                                                )
+                                              }
+                                              className="w-full h-10 px-2 rounded-lg bg-slate-50 border border-slate-300 focus:bg-white focus:border-primary outline-none text-sm font-mono font-bold tabular-nums"
+                                            />
+                                          </div>
+                                          <div className="space-y-1">
+                                            <label className="block text-[10px] font-bold uppercase text-primary whitespace-nowrap">
+                                              Rate / Head
+                                            </label>
+                                            <input
+                                              type="number"
+                                              min={0}
+                                              value={row.ratePerPersonPerDay}
+                                              onChange={(e) =>
+                                                setBookingPackageRows((prev) =>
+                                                  prev.map((r) =>
+                                                    r.id === row.id
+                                                      ? { ...r, ratePerPersonPerDay: Math.max(0, parseFloat(e.target.value) || 0) }
+                                                      : r
+                                                  )
+                                                )
+                                              }
+                                              className="w-full h-10 px-2 rounded-lg bg-white border-2 border-primary/40 focus:border-primary outline-none text-sm font-mono font-bold tabular-nums"
+                                            />
+                                          </div>
+                                        </div>
+
+                                        <div className="flex justify-between text-[11px] font-mono bg-slate-50 px-2.5 py-1 rounded-md">
+                                          <span className="text-slate-600">
+                                            {row.persons} × {row.days} × ₹{row.ratePerPersonPerDay}
+                                          </span>
+                                          <span className="font-extrabold text-slate-900">
+                                            = ₹{rowAmt.toLocaleString('en-IN')}
+                                          </span>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+
+                                <input
+                                  type="text"
+                                  placeholder="Includes (e.g. Room Stay + Breakfast, Lunch & Dinner)"
+                                  value={bookingPackageDetails}
+                                  onChange={(e) => setBookingPackageDetails(e.target.value)}
+                                  className="w-full h-9 px-3 rounded-lg bg-white border border-slate-200 focus:border-primary outline-none text-xs"
+                                />
+
+                                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                                  {selectedPlan === 'Stay + Food Package' ? (
+                                    <label className="inline-flex items-center gap-2 text-[11px] font-semibold text-slate-700 cursor-pointer">
+                                      <input
+                                        type="checkbox"
+                                        checked={applyPackageAsRoomRate}
+                                        onChange={(e) => setApplyPackageAsRoomRate(e.target.checked)}
+                                        className="rounded border-slate-300 text-primary focus:ring-primary"
+                                      />
+                                      Use package total as room rate (no double charge)
+                                    </label>
+                                  ) : (
+                                    <span className="text-[11px] text-slate-600 font-medium">
+                                      Added automatically to guest Folio
+                                    </span>
+                                  )}
+                                  <span className="font-mono text-sm font-black text-primary">
+                                    Package Total: ₹
+                                    {bookingPackageRows
+                                      .reduce(
+                                        (s, r) =>
+                                          s +
+                                          Math.max(1, Number(r.persons) || 0) *
+                                            Math.max(1, Number(r.days) || 0) *
+                                            Math.max(0, Number(r.ratePerPersonPerDay) || 0),
+                                        0
+                                      )
+                                      .toLocaleString('en-IN')}
+                                  </span>
+                                </div>
+                              </div>
+                            )}
                           </div>
 
                           <div className="space-y-2">
@@ -5048,6 +5362,25 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                           Advance Receipt
                         </button>
                       </div>
+                      {lastBookingDetails.packageBill && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (lastBookingDetails.packageBill) {
+                              generatePackageBillPDF({
+                                bill: lastBookingDetails.packageBill,
+                                hotelSettings,
+                                formatDate: formatDateDDMMYYYY,
+                                getBase64Image: getBase64ImageFromURL,
+                              });
+                            }
+                          }}
+                          className="h-14 sm:col-span-2 bg-amber-500 text-slate-950 rounded-2xl font-extrabold hover:bg-amber-400 transition-colors flex items-center justify-center gap-2"
+                        >
+                          <Download size={18} />
+                          Download Package Bill PDF ({lastBookingDetails.packageBill.billNo})
+                        </button>
+                      )}
                       <div className="grid grid-cols-4 gap-2">
                         <button 
                           onClick={() => window.print()}
