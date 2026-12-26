@@ -800,9 +800,52 @@ export async function generateMoneyReceiptPDF({
   );
 
   // ---- TEAR-OFF CUT LINE + COMPACT OFFICE COPY (FOR CASH / UPI ACCOUNTS) ----
-  const slipHeight = 49;
-  let cutY = Math.max(guestFooterY + 6, pageH - slipHeight - 16);
-  if (cutY + slipHeight + 10 > pageH) {
+  const roomBreakupRows = activeGroup.map((b) => {
+    const n = calculateNightsSafe(b.check_in, b.check_out);
+    const rate = Number(b.room_price) || 0;
+    const acShort = String((b as any).ac_type || roomAcTypes[b.room_id] || (b as any).rooms?.ac_type || 'Non-AC')
+      .replace(/Non-AC/i, 'Non-AC')
+      .replace(/Non AC/i, 'Non-AC');
+    const planShort = (b.plan || 'Only Room').trim();
+    const roomGst = mode === 'GST' ? rate * n * getGstSlabRate(rate) : 0;
+    return {
+      roomNo: `#${b.room_number}`,
+      typePlan: `${b.room_type || 'Room'} (${acShort} · ${planShort})`,
+      calc: `${Math.round(rate).toLocaleString('en-IN')}x${n}N`,
+      amount: rate * n,
+      gst: roomGst,
+    };
+  });
+
+  const totalGstAmt = mode === 'GST' ? (summary.roomGst || 0) + (summary.extraGst || 0) : 0;
+  const hasExtrasLine = summary.extraSubtotal > 0;
+  const hasGstLine = mode === 'GST' && totalGstAmt > 0;
+
+  // Compute dynamic Office Copy height so every room line fits cleanly without clipping
+  const roomRowH = roomBreakupRows.length > 5 ? 3.8 : 4.2;
+  const leftTableH =
+    6.8 + // header band
+    11.0 + // guest & stay lines
+    5.0 + // breakup mini-table header
+    roomBreakupRows.length * roomRowH +
+    (hasExtrasLine ? 4.0 : 0) +
+    (hasGstLine ? 4.0 : 0) +
+    3.0 + // bottom padding before sig line
+    8.5; // sig bar
+
+  const rightPanelMinH =
+    6.8 + // header band
+    4.5 + // top pad
+    (hasExtrasLine ? 4.1 : 0) +
+    (hasGstLine ? 4.1 : 0) +
+    4.1 * 3 + // room subtotal, grand total, prior paid
+    8.5 + // due badge
+    14.5 + // cash/upi checkboxes + write-in lines + bottom pad
+    8.5; // sig bar
+
+  const slipHeight = Math.max(56, leftTableH, rightPanelMinH);
+  let cutY = Math.max(guestFooterY + 5, pageH - slipHeight - 15.5);
+  if (cutY + slipHeight + 9 > pageH) {
     doc.addPage();
     drawPageFrame();
     cutY = 20;
@@ -845,13 +888,13 @@ export async function generateMoneyReceiptPDF({
   doc.rect(margin, slipY, contentW, 6.8, 'F');
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.8);
+  doc.setFontSize(7.6);
   doc.text(
     `OFFICE COPY  •  ${(hotelSettings.hotel_name || 'HOTEL').toUpperCase()}`,
     margin + 3.5,
     slipY + 4.6
   );
-  doc.setFontSize(7.2);
+  doc.setFontSize(7.0);
   doc.text(
     `Receipt: ${receiptNo}  |  Date: ${formatDate(isNaN(issueDate.getTime()) ? new Date() : issueDate)}  |  ${mode === 'GST' ? 'GST' : 'NON-GST'}`,
     pageW - margin - 3.5,
@@ -859,88 +902,162 @@ export async function generateMoneyReceiptPDF({
     { align: 'right' }
   );
 
-  // Inner 2-column split inside Office Copy
-  const slipMidX = margin + 101;
+  // Inner 2-column split inside Office Copy (wider left for room price breakup)
+  const slipMidX = margin + 114;
   doc.setDrawColor(203, 213, 225);
   doc.setLineWidth(0.3);
-  doc.line(slipMidX, slipY + 8.5, slipMidX, slipY + slipHeight - 9.5);
+  doc.line(slipMidX, slipY + 8.0, slipMidX, slipY + slipHeight - 9.2);
 
-  // Left: Compact summary of Guest, Room, Dates, Amenities/Plan
-  const slipLeftLines: Array<[string, string]> = [
-    ['Guest', `${leadBooking.guest_name || '-'}${leadBooking.guest_phone ? `  (${leadBooking.guest_phone})` : ''}`],
-    ['Rooms', `${totalRooms} Rm: ${roomNumbersList}  |  ID: ${leadBooking.booking_id || leadBooking.id}`],
-    ['Dates', `${formatDate(leadBooking.check_in)} to ${formatDate(leadBooking.check_out)} (${nights}N)`],
-    [
-      'Plan',
-      `${(leadBooking.plan || 'Only Room')}  •  ${activeGroup
-        .map((b) => (b as any).ac_type || roomAcTypes[b.room_id] || 'Non-AC')
-        .filter((v, i, arr) => arr.indexOf(v) === i)
-        .join('/')}`,
-    ],
-  ];
-  let sly = slipY + 12.2;
-  slipLeftLines.forEach(([lbl, val]) => {
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.2);
-    doc.setTextColor(100, 116, 139);
-    doc.text(`${lbl}:`, margin + 3.5, sly);
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(15, 23, 42);
-    const trimmed = doc.splitTextToSize(val, 80)[0] || val;
-    doc.text(trimmed, margin + 16.5, sly);
-    sly += 5.4;
-  });
+  // LEFT: Guest/Stay summary + Per-Room Price Breakup Table
+  const leftInnerW = slipMidX - margin - 5.5;
+  let sly = slipY + 11.2;
 
-  // Right: Amount Summary + Cash / UPI / Card Accounting Checkboxes
-  const sx = slipMidX + 3.5;
-  const sRightEdge = pageW - margin - 3.5;
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.2);
-  doc.setTextColor(71, 85, 105);
-  doc.text('Grand Total:', sx, slipY + 12.2);
+  doc.setFontSize(6.9);
+  doc.setTextColor(100, 116, 139);
+  doc.text('Guest:', margin + 3.0, sly);
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(15, 23, 42);
-  doc.text(fmtRs(summary.grandTotal, 0), sRightEdge, slipY + 12.2, { align: 'right' });
+  const guestHeader = `${leadBooking.guest_name || '-'}${leadBooking.guest_phone ? ` (${leadBooking.guest_phone})` : ''}`;
+  doc.text(doc.splitTextToSize(guestHeader, leftInnerW - 11)[0] || guestHeader, margin + 12.2, sly);
 
+  sly += 4.3;
   doc.setFont('helvetica', 'normal');
-  doc.setTextColor(71, 85, 105);
-  doc.text('Prior Paid:', sx, slipY + 17.2);
+  doc.setTextColor(100, 116, 139);
+  doc.text('Stay:', margin + 3.0, sly);
   doc.setFont('helvetica', 'bold');
-  doc.setTextColor(4, 120, 87);
-  doc.text(fmtRs(summary.totalPaid, 0), sRightEdge, slipY + 17.2, { align: 'right' });
+  doc.setTextColor(30, 41, 59);
+  const stayHeader = `${formatDate(leadBooking.check_in)} to ${formatDate(leadBooking.check_out)} (${nights}N)  |  ID: ${leadBooking.booking_id || leadBooking.id}`;
+  doc.text(doc.splitTextToSize(stayHeader, leftInnerW - 11)[0] || stayHeader, margin + 12.2, sly);
 
-  // Highlighted Due / Settled line
+  // Per-room breakup mini-table header
+  sly += 2.6;
+  const colRoomX = margin + 3.0;
+  const colTypeX = margin + 15.0;
+  const colCalcX = slipMidX - 24.5;
+  const colAmtX = slipMidX - 3.0;
+
+  doc.setFillColor(226, 232, 240);
+  doc.rect(margin + 2.5, sly, leftInnerW + 0.5, 4.4, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(6.4);
+  doc.setTextColor(30, 41, 59);
+  doc.text('Room', colRoomX, sly + 3.1);
+  doc.text('Type / Plan', colTypeX, sly + 3.1);
+  doc.text('Rate x N', colCalcX, sly + 3.1, { align: 'right' });
+  doc.text('Amount', colAmtX, sly + 3.1, { align: 'right' });
+
+  sly += 4.4;
+  roomBreakupRows.forEach((rm, idx) => {
+    if (idx % 2 === 1) {
+      doc.setFillColor(241, 245, 249);
+      doc.rect(margin + 2.5, sly, leftInnerW + 0.5, roomRowH, 'F');
+    }
+    const textY = sly + roomRowH * 0.72;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.5);
+    doc.setTextColor(...theme.rgb);
+    doc.text(rm.roomNo, colRoomX, textY);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(30, 41, 59);
+    const maxTypeW = colCalcX - colTypeX - 18.5;
+    doc.text(doc.splitTextToSize(rm.typePlan, maxTypeW)[0] || rm.typePlan, colTypeX, textY);
+
+    doc.setTextColor(71, 85, 105);
+    doc.text(rm.calc, colCalcX, textY, { align: 'right' });
+
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(15, 23, 42);
+    doc.text(fmtRs(rm.amount, 0), colAmtX, textY, { align: 'right' });
+
+    sly += roomRowH;
+  });
+
+  // Subtle bottom border under room rows
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.2);
+  doc.line(margin + 2.5, sly, slipMidX - 2.5, sly);
+
+  // Optional compact lines for Extras & GST inside left breakup
+  if (hasExtrasLine) {
+    sly += 3.5;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.4);
+    doc.setTextColor(71, 85, 105);
+    doc.text('Extra / Add-on Charges', colRoomX, sly);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(15, 23, 42);
+    doc.text(fmtRs(summary.extraSubtotal, 0), colAmtX, sly, { align: 'right' });
+  }
+  if (hasGstLine) {
+    sly += 3.5;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.4);
+    doc.setTextColor(71, 85, 105);
+    doc.text(interState ? 'IGST Total' : 'GST Total (CGST + SGST)', colRoomX, sly);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(15, 23, 42);
+    doc.text(fmtRs(totalGstAmt, 0), colAmtX, sly, { align: 'right' });
+  }
+
+  // RIGHT: Totals + Due Amount + Cash / UPI / Card Accounting Checkboxes
+  const sx = slipMidX + 3.5;
+  const sRightEdge = pageW - margin - 3.0;
+  let sry = slipY + 11.2;
+
+  const drawRightKV = (label: string, value: string, bold = false, color: [number, number, number] = [15, 23, 42]) => {
+    doc.setFont('helvetica', bold ? 'bold' : 'normal');
+    doc.setFontSize(bold ? 7.0 : 6.7);
+    doc.setTextColor(bold ? color[0] : 71, bold ? color[1] : 85, bold ? color[2] : 105);
+    doc.text(label, sx, sry);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(...color);
+    doc.text(value, sRightEdge, sry, { align: 'right' });
+    sry += 4.1;
+  };
+
+  drawRightKV('Room Subtotal:', fmtRs(summary.roomSubtotal, 0));
+  if (hasExtrasLine) drawRightKV('Extra Charges:', fmtRs(summary.extraSubtotal, 0));
+  if (hasGstLine) drawRightKV('GST:', fmtRs(totalGstAmt, 0));
+  drawRightKV('Grand Total:', fmtRs(summary.grandTotal, 0), true, [15, 23, 42]);
+  drawRightKV('Prior Paid:', fmtRs(summary.totalPaid, 0), false, [4, 120, 87]);
+
+  // Highlighted Due / Settled badge
+  const dueStripY = sry - 1.2;
   doc.setFillColor(summary.balanceDue > 0 ? 254 : 236, summary.balanceDue > 0 ? 242 : 253, summary.balanceDue > 0 ? 242 : 245);
   doc.setDrawColor(summary.balanceDue > 0 ? 220 : 4, summary.balanceDue > 0 ? 38 : 120, summary.balanceDue > 0 ? 38 : 87);
   doc.setLineWidth(0.35);
-  doc.roundedRect(sx, slipY + 19.6, sRightEdge - sx, 6.2, 1, 1, 'FD');
+  doc.roundedRect(sx, dueStripY, sRightEdge - sx, 5.8, 1, 1, 'FD');
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.5);
+  doc.setFontSize(7.1);
   doc.setTextColor(summary.balanceDue > 0 ? 153 : 4, summary.balanceDue > 0 ? 27 : 120, summary.balanceDue > 0 ? 27 : 87);
-  doc.text(summary.balanceDue > 0 ? 'DUE AMOUNT:' : 'STATUS:', sx + 2, slipY + 23.8);
+  doc.text(summary.balanceDue > 0 ? 'DUE AMOUNT:' : 'STATUS:', sx + 2, dueStripY + 3.9);
   doc.text(
     summary.balanceDue > 0 ? fmtRs(summary.balanceDue, 0) : 'PAID IN FULL',
     sRightEdge - 2,
-    slipY + 23.8,
+    dueStripY + 3.9,
     { align: 'right' }
   );
 
   // Payment Mode Accounting Checkboxes (Cash / UPI / Card)
+  const payModeY = dueStripY + 10.0;
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(6.9);
+  doc.setFontSize(6.5);
   doc.setTextColor(30, 41, 59);
-  doc.text('Payment Mode:  [ ] Cash   [ ] UPI   [ ] Card / Bank', sx, slipY + 30.8);
+  doc.text('Mode:  [ ] Cash   [ ] UPI   [ ] Card / Bank', sx, payModeY);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(6.8);
+  doc.setFontSize(6.4);
   doc.setTextColor(71, 85, 105);
-  doc.text('Cash Rs._________   UPI Rs._________   Txn:___________', sx, slipY + 35.8);
+  doc.text('Cash Rs._________  UPI Rs._________', sx, payModeY + 4.4);
+  doc.text('Ref / Txn No.: ______________________', sx, payModeY + 8.6);
 
-  // Bottom bar inside Office Copy: Received By & Guest Sign
+  // Bottom bar inside Office Copy: Received By & Guest Sign (blank lines only)
   doc.setDrawColor(203, 213, 225);
   doc.setLineWidth(0.25);
   doc.line(margin + 2.5, slipY + slipHeight - 8.5, pageW - margin - 2.5, slipY + slipHeight - 8.5);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(6.9);
+  doc.setFontSize(6.8);
   doc.setTextColor(51, 65, 85);
   doc.text('Received By (Staff): _______________________', margin + 3.5, slipY + slipHeight - 3.2);
   doc.text('Time: ______________', pageW / 2 - 4, slipY + slipHeight - 3.2);
