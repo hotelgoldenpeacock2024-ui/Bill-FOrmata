@@ -145,6 +145,17 @@
     page-break-inside: avoid;
     break-inside: avoid;
   }
+
+  @page hk-portrait {
+    size: A4 portrait;
+    margin: 5mm;
+  }
+
+  .hk-print-sheet {
+    page: hk-portrait;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
 }
 
 
