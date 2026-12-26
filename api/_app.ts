@@ -2875,23 +2875,43 @@ async function getWhatsAppBillConfig(override?: WhatsAppOverrideConfig) {
   return config;
 }
 
+function sanitizeWhatsAppToken(raw: string): string {
+  return String(raw || '').trim().replace(/^Bearer\s+/i, '').trim();
+}
+
 function formatWhatsAppApiError(err: any): string {
+  const status = err?.response?.status;
   let errorMsg = err?.message || "Failed to send WhatsApp message";
-  if (err?.response?.data?.error) {
-    const metaError = err.response.data.error;
+  const data = err?.response?.data;
+
+  if (data?.error) {
+    const metaError = data.error;
     const code = metaError.code;
-    const rawMessage = metaError.message || "";
-    errorMsg = `Meta API Error: ${rawMessage}`;
-    if (code === 131030) {
-      errorMsg = `WhatsApp 24-Hour Customer Window Rule: Guest must message your WhatsApp Business number first, or use an approved WhatsApp template.`;
+    const subcode = metaError.error_subcode;
+    const rawMessage = String(metaError.message || "");
+    errorMsg = `Meta API Error: ${rawMessage || "Request failed"}`;
+
+    if (code === 190 || status === 401) {
+      if (subcode === 463) {
+        errorMsg = "Meta Access Token expired (401). Generate a new permanent System User Access Token in Meta Business Settings and paste it here without spaces or 'Bearer '.";
+      } else {
+        errorMsg = "Meta Access Token is invalid or expired (401 Unauthorized). Please generate a valid permanent System User Access Token in Meta Business Settings (with whatsapp_business_messaging permission) and save it in Settings.";
+      }
+    } else if (code === 131030) {
+      errorMsg = "WhatsApp 24-Hour Customer Window Rule: Guest must message your WhatsApp Business number first, or use an approved WhatsApp template.";
     } else if (code === 100 && (rawMessage.includes("param") || rawMessage.includes("phone"))) {
-      errorMsg = `Meta API Parameter Error: Verify the recipient phone number includes country code (e.g. 91xxxxxxxxxx) without '+' or spaces.`;
-    } else if (code === 190) {
-      errorMsg = `Meta Access Token Expired/Invalid. Please update with a permanent token in Settings.`;
-    } else if (code === 200 || rawMessage.includes("permission") || rawMessage.includes("system user")) {
-      errorMsg = `Meta Permission Denied: Check your System User Access Token permissions in Meta Business Settings.`;
+      errorMsg = "Meta API Parameter Error: Verify the recipient phone number includes country code (e.g. 91xxxxxxxxxx) without '+' or spaces.";
+    } else if (code === 200 || rawMessage.toLowerCase().includes("permission") || rawMessage.toLowerCase().includes("system user")) {
+      errorMsg = "Meta Permission Denied: Check your System User Access Token permissions (whatsapp_business_messaging) in Meta Business Settings.";
     }
+  } else if (data?.code === 20003 || (status === 401 && data?.message)) {
+    errorMsg = "Twilio Authentication Failed (401 Unauthorized). Verify your Twilio Account SID and Auth Token in Settings.";
+  } else if (status === 401) {
+    errorMsg = "WhatsApp API Authentication Failed (401 Unauthorized). Please update your Access Token / credentials in Settings.";
+  } else if (data?.message) {
+    errorMsg = `WhatsApp API Error: ${data.message}`;
   }
+
   return errorMsg;
 }
 
@@ -3000,9 +3020,9 @@ async function dispatchWhatsAppViaConfig(
   const provider = config.provider;
 
   if (provider === "twilio") {
-    const sid = config.twilioSid;
-    const token = config.twilioToken;
-    const fromNumber = config.twilioNumber;
+    const sid = String(config.twilioSid || '').trim();
+    const token = String(config.twilioToken || '').trim();
+    const fromNumber = String(config.twilioNumber || '').trim();
 
     if (!sid || !token) {
       throw new Error(`Missing Twilio Account SID or Auth Token for ${label}.`);
@@ -3013,13 +3033,14 @@ async function dispatchWhatsAppViaConfig(
 
     const auth = Buffer.from(`${sid}:${token}`).toString('base64');
     const response = await axios.post(
-      `https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`,
+      `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Messages.json`,
       new URLSearchParams({
         To: toFormatted,
         From: fromFormatted,
         Body: messageBody
       }).toString(),
       {
+        timeout: 15000,
         headers: {
           'Authorization': `Basic ${auth}`,
           'Content-Type': 'application/x-www-form-urlencoded'
@@ -3028,15 +3049,15 @@ async function dispatchWhatsAppViaConfig(
     );
     return response.data;
   } else if (provider === "meta") {
-    const phoneId = config.metaPhoneId;
-    const token = config.metaToken;
+    const phoneId = String(config.metaPhoneId || '').trim();
+    const token = sanitizeWhatsAppToken(config.metaToken);
 
     if (!phoneId || !token) {
       throw new Error(`Missing Meta Phone Number ID or Access Token for ${label}.`);
     }
 
     const response = await axios.post(
-      `https://graph.facebook.com/v18.0/${phoneId}/messages`,
+      `https://graph.facebook.com/v21.0/${encodeURIComponent(phoneId)}/messages`,
       {
         messaging_product: "whatsapp",
         recipient_type: "individual",
@@ -3048,6 +3069,7 @@ async function dispatchWhatsAppViaConfig(
         }
       },
       {
+        timeout: 15000,
         headers: {
           'Authorization': `Bearer ${token}`,
           'Content-Type': 'application/json'
@@ -3300,11 +3322,16 @@ apiRouter.post("/whatsapp/test", async (req, res) => {
       apiResponse: responseData
     });
   } catch (err: any) {
-    console.error("WhatsApp test send failed:", err);
-    return res.status(500).json({
+    const formatted = formatWhatsAppApiError(err);
+    const upstreamStatus = Number(err?.response?.status) || 0;
+    const httpStatus = upstreamStatus === 401 ? 401 : upstreamStatus === 400 ? 400 : 502;
+    console.warn(`[WhatsApp Test] status=${upstreamStatus || 'local'} reason="${formatted}"`);
+    return res.status(httpStatus).json({
       success: false,
-      error: formatWhatsAppApiError(err),
-      details: err.response?.data || {}
+      error: formatted,
+      details: err?.response?.data?.error
+        ? { code: err.response.data.error.code, type: err.response.data.error.type, message: err.response.data.error.message }
+        : err?.response?.data || {}
     });
   }
 });
@@ -3338,11 +3365,16 @@ apiRouter.post("/whatsapp/test-bill", async (req, res) => {
       apiResponse: responseData,
     });
   } catch (err: any) {
-    console.error("WhatsApp bill API test send failed:", err);
-    return res.status(500).json({
+    const formatted = formatWhatsAppApiError(err);
+    const upstreamStatus = Number(err?.response?.status) || 0;
+    const httpStatus = upstreamStatus === 401 ? 401 : upstreamStatus === 400 ? 400 : 502;
+    console.warn(`[WhatsApp Bill Test] status=${upstreamStatus || 'local'} reason="${formatted}"`);
+    return res.status(httpStatus).json({
       success: false,
-      error: formatWhatsAppApiError(err),
-      details: err.response?.data || {},
+      error: formatted,
+      details: err?.response?.data?.error
+        ? { code: err.response.data.error.code, type: err.response.data.error.type, message: err.response.data.error.message }
+        : err?.response?.data || {},
     });
   }
 });
@@ -3415,13 +3447,19 @@ apiRouter.post("/whatsapp/send-booking-bill", async (req, res) => {
         apiResponse,
       });
     } catch (sendErr: any) {
-      return res.status(500).json({
+      const formatted = formatWhatsAppApiError(sendErr);
+      const upstreamStatus = Number(sendErr?.response?.status) || 0;
+      const httpStatus = upstreamStatus === 401 ? 401 : upstreamStatus === 400 ? 400 : 502;
+      console.warn(`[WhatsApp Booking Bill] status=${upstreamStatus || 'local'} reason="${formatted}"`);
+      return res.status(httpStatus).json({
         success: false,
         sent: false,
         to: waNumber,
         whatsapp_link: whatsappLink,
-        error: formatWhatsAppApiError(sendErr),
-        details: sendErr.response?.data || {},
+        error: formatted,
+        details: sendErr?.response?.data?.error
+          ? { code: sendErr.response.data.error.code, type: sendErr.response.data.error.type, message: sendErr.response.data.error.message }
+          : sendErr?.response?.data || {},
       });
     }
   } catch (err: any) {

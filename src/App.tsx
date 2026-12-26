@@ -356,6 +356,20 @@ export default function App() {
   };
 
   const handleSaveWaBillSettings = async () => {
+    const cleanPhone = waBillTestPhone.trim();
+    const cleanSid = waBillTwilioSid.trim();
+    const cleanTwilioToken = waBillTwilioToken.trim();
+    const cleanTwilioNumber = waBillTwilioNumber.trim();
+    const cleanMetaPhoneId = waBillMetaPhoneId.trim();
+    const cleanMetaToken = waBillMetaToken.trim().replace(/^Bearer\s+/i, '').trim();
+
+    setWaBillTestPhone(cleanPhone);
+    setWaBillTwilioSid(cleanSid);
+    setWaBillTwilioToken(cleanTwilioToken);
+    setWaBillTwilioNumber(cleanTwilioNumber);
+    setWaBillMetaPhoneId(cleanMetaPhoneId);
+    setWaBillMetaToken(cleanMetaToken);
+
     setWaBillStatusMessage({ type: 'success', text: 'Saving Guest Booking Bill WhatsApp API settings...' });
     try {
       const res = await apiFetch('/api/settings', {
@@ -363,12 +377,12 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           wa_bill_provider: waBillProvider,
-          wa_bill_test_phone: waBillTestPhone,
-          wa_bill_twilio_sid: waBillTwilioSid,
-          wa_bill_twilio_token: waBillTwilioToken,
-          wa_bill_twilio_number: waBillTwilioNumber,
-          wa_bill_meta_phone_id: waBillMetaPhoneId,
-          wa_bill_meta_token: waBillMetaToken,
+          wa_bill_test_phone: cleanPhone,
+          wa_bill_twilio_sid: cleanSid,
+          wa_bill_twilio_token: cleanTwilioToken,
+          wa_bill_twilio_number: cleanTwilioNumber,
+          wa_bill_meta_phone_id: cleanMetaPhoneId,
+          wa_bill_meta_token: cleanMetaToken,
           wa_auto_send_bill: String(waAutoSendBill)
         })
       });
@@ -387,25 +401,27 @@ export default function App() {
   const handleTestWhatsAppBill = async () => {
     setWaBillSendingTest(true);
     setWaBillStatusMessage(null);
+    const cleanPhone = waBillTestPhone.trim();
+    const cleanMetaToken = waBillMetaToken.trim().replace(/^Bearer\s+/i, '').trim();
     try {
       const res = await apiFetch('/api/whatsapp/test-bill', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          phone: waBillTestPhone,
+          phone: cleanPhone,
           provider: waBillProvider,
-          twilioSid: waBillTwilioSid,
-          twilioToken: waBillTwilioToken,
-          twilioNumber: waBillTwilioNumber,
-          metaPhoneId: waBillMetaPhoneId,
-          metaToken: waBillMetaToken
+          twilioSid: waBillTwilioSid.trim(),
+          twilioToken: waBillTwilioToken.trim(),
+          twilioNumber: waBillTwilioNumber.trim(),
+          metaPhoneId: waBillMetaPhoneId.trim(),
+          metaToken: cleanMetaToken
         })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({ success: false, error: `Request failed (HTTP ${res.status})` }));
       if (data.success) {
-        setWaBillStatusMessage({ type: 'success', text: data.message || `Booking Bill API test sent to ${waBillTestPhone}!` });
+        setWaBillStatusMessage({ type: 'success', text: data.message || `Booking Bill API test sent to ${cleanPhone}!` });
       } else {
-        setWaBillStatusMessage({ type: 'error', text: `Connection failed: ${data.error || 'Check details.'}` });
+        setWaBillStatusMessage({ type: 'error', text: data.error || 'Connection failed. Check your WhatsApp API credentials in Settings.' });
       }
     } catch (err: any) {
       setWaBillStatusMessage({ type: 'error', text: `Error: ${err.message || 'Check network connection.'}` });
@@ -417,35 +433,27 @@ export default function App() {
   const handleTestWhatsApp = async () => {
     setWaSendingTest(true);
     setWaStatusMessage(null);
+    const cleanPhone = waPhone.trim();
+    const cleanMetaToken = waMetaToken.trim().replace(/^Bearer\s+/i, '').trim();
     try {
       const res = await apiFetch('/api/whatsapp/test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          phone: waPhone,
+          phone: cleanPhone,
           provider: waProvider,
-          twilioSid: waTwilioSid,
-          twilioToken: waTwilioToken,
-          twilioNumber: waTwilioNumber,
-          metaPhoneId: waMetaPhoneId,
-          metaToken: waMetaToken
+          twilioSid: waTwilioSid.trim(),
+          twilioToken: waTwilioToken.trim(),
+          twilioNumber: waTwilioNumber.trim(),
+          metaPhoneId: waMetaPhoneId.trim(),
+          metaToken: cleanMetaToken
         })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({ success: false, error: `Request failed (HTTP ${res.status})` }));
       if (data.success) {
-        setWaStatusMessage({ type: 'success', text: `Test connection successful! Welcome message sent to ${waPhone}.` });
+        setWaStatusMessage({ type: 'success', text: `Test connection successful! Welcome message sent to ${cleanPhone}.` });
       } else {
-        let errorMsg = `Connection failed: ${data.error || 'Check details.'}`;
-        if (data.details) {
-          if (data.details.error && data.details.error.message) {
-            errorMsg += ` (Meta API: ${data.details.error.message})`;
-          } else if (data.details.message) {
-            errorMsg += ` (Details: ${data.details.message})`;
-          } else {
-            errorMsg += ` (Details: ${JSON.stringify(data.details)})`;
-          }
-        }
-        setWaStatusMessage({ type: 'error', text: errorMsg });
+        setWaStatusMessage({ type: 'error', text: data.error || 'Connection failed. Check your WhatsApp API credentials in Settings.' });
       }
     } catch (err: any) {
       setWaStatusMessage({ type: 'error', text: `Error: ${err.message || 'Check network connection.'}` });
@@ -5944,11 +5952,74 @@ Thank you for choosing ${hotelSettings.hotel_name}!
             animate={{ opacity: 1, y: 0 }}
             className="space-y-8"
           >
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div>
                 <h2 className="text-3xl font-bold tracking-tight">Guest Profiles</h2>
                 <p className="text-black/40 mt-1">Manage guest history and loyalty.</p>
               </div>
+              {(() => {
+                const filteredForCsv = guests.filter(g => {
+                  const q = searchQuery.trim().toLowerCase();
+                  if (!q) return true;
+                  const qDigits = normalizePhoneDigitsLocal(q);
+                  const phoneMatch = qDigits.length >= 3 && normalizePhoneDigitsLocal(g.guest_phone).includes(qDigits);
+                  return g.guest_name.toLowerCase().includes(q) || String(g.guest_phone || '').toLowerCase().includes(q) || phoneMatch;
+                });
+
+                const handleExportGuestCsv = () => {
+                  if (filteredForCsv.length === 0) return;
+
+                  const escapeCsvCell = (raw: string, isPhone = false): string => {
+                    let val = String(raw ?? '').replace(/\r?\n/g, ' ').trim();
+                    if (!isPhone && /^[=+\-@\t\r]/.test(val)) {
+                      val = `'${val}`;
+                    } else if (isPhone && val && !/^[+\d\s()-]+$/.test(val) && /^[=+\-@\t\r]/.test(val)) {
+                      val = `'${val}`;
+                    }
+                    return `"${val.replace(/"/g, '""')}"`;
+                  };
+
+                  const sorted = [...filteredForCsv].sort((a, b) =>
+                    String(a.guest_name || '').localeCompare(String(b.guest_name || ''), undefined, { sensitivity: 'base' })
+                  );
+
+                  const rows = [
+                    ['Name', 'Mobile Number'].map((h) => `"${h}"`).join(','),
+                    ...sorted.map((g) => [
+                      escapeCsvCell(g.guest_name || ''),
+                      escapeCsvCell(g.guest_phone || '', true),
+                    ].join(',')),
+                  ];
+
+                  // UTF-8 BOM ensures Excel & Google Sheets display Unicode/Bengali names cleanly
+                  const csvContent = `\uFEFF${rows.join('\r\n')}`;
+                  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+                  const url = URL.createObjectURL(blob);
+                  const todayIso = getLocalDateString();
+                  const link = document.createElement('a');
+                  link.href = url;
+                  link.download = `Guest_Directory_Name_Mobile_${todayIso}.csv`;
+                  document.body.appendChild(link);
+                  link.click();
+                  document.body.removeChild(link);
+                  URL.revokeObjectURL(url);
+                };
+
+                return (
+                  <button
+                    type="button"
+                    onClick={handleExportGuestCsv}
+                    disabled={filteredForCsv.length === 0}
+                    className="h-11 px-4 rounded-xl bg-primary hover:bg-primary-hover disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors shadow-xs shrink-0 self-start md:self-auto"
+                    title="Export Guest Name and Mobile Number as CSV"
+                  >
+                    <Download size={16} />
+                    <span>
+                      Export CSV ({filteredForCsv.length})
+                    </span>
+                  </button>
+                );
+              })()}
             </div>
 
             <div className="grid lg:grid-cols-12 gap-8">
