@@ -2473,7 +2473,6 @@ export default function App() {
       ? cleanedPkgRows.reduce((s, r) => s + r.persons * r.days * r.ratePerPersonPerDay, 0)
       : 0;
 
-    // For Same Rate mode or Stay + Food Package distribution, compute effective prices
     const effectivePrices: Record<number, number> = { ...customPrices };
     const sharedRateNum = parseFloat(sameRateValue);
     if (sameRateEnabled && Number.isFinite(sharedRateNum) && sharedRateNum > 0) {
@@ -2694,6 +2693,8 @@ export default function App() {
     }
   };
 
+  const [editRoomAssignments, setEditRoomAssignments] = useState<Record<number, number>>({});
+
   const handleEditBooking = (booking: Booking) => {
     setEditingBooking(booking);
     setEditGuestName(booking.guest_name);
@@ -2708,6 +2709,7 @@ export default function App() {
     );
     const activeRows = groupRows.length > 0 ? groupRows : [booking];
     const initialAmenities: Record<number, { ac_type: 'AC' | 'Non-AC'; geyser_type: 'Geyser' | 'Non Geyser' }> = {};
+    const initialAssignments: Record<number, number> = {};
     activeRows.forEach(r => {
       const acRaw = (r as any).ac_type || roomAcTypes[r.room_id] || 'Non-AC';
       const geyserRaw = (r as any).geyser_type || roomGeyserTypes[r.room_id] || 'Non Geyser';
@@ -2715,8 +2717,12 @@ export default function App() {
         ac_type: acRaw === 'AC' ? 'AC' : 'Non-AC',
         geyser_type: geyserRaw === 'Geyser' ? 'Geyser' : 'Non Geyser',
       };
+      if (r.room_id) {
+        initialAssignments[r.id] = Number(r.room_id);
+      }
     });
     setEditRoomAmenities(initialAmenities);
+    setEditRoomAssignments(initialAssignments);
   };
 
   const handleUpdateBooking = async (e: React.FormEvent) => {
@@ -2745,6 +2751,7 @@ export default function App() {
           check_in: editCheckIn,
           check_out: editCheckOut,
           amenities: editRoomAmenities,
+          room_assignments: editRoomAssignments,
         })
       });
       const data = await res.json();
@@ -9975,15 +9982,35 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                             ac_type: (r as any).ac_type === 'AC' ? 'AC' : 'Non-AC',
                             geyser_type: (r as any).geyser_type === 'Geyser' ? 'Geyser' : 'Non Geyser',
                           };
+                          const currentRoomId = editRoomAssignments[r.id] ?? r.room_id;
                           return (
                             <div
                               key={r.id}
-                              className="rounded-xl border border-slate-200 bg-white p-3 space-y-2"
+                              className="rounded-xl border border-slate-200 bg-white p-3 space-y-2.5"
                             >
-                              <div className="flex items-center justify-between text-xs">
-                                <span className="font-semibold text-slate-900">
-                                  Room #{r.room_number} · {r.room_type}
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-slate-900">
+                                  Original: #{r.room_number} · {r.room_type}
                                 </span>
+                                <div className="flex items-center gap-1.5">
+                                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                                    Change Room:
+                                  </label>
+                                  <select
+                                    value={currentRoomId}
+                                    onChange={(e) => {
+                                      const nextId = Number(e.target.value);
+                                      setEditRoomAssignments(prev => ({ ...prev, [r.id]: nextId }));
+                                    }}
+                                    className="h-8 px-2 rounded-lg bg-slate-50 border border-slate-300 text-xs font-semibold text-slate-800 outline-none focus:border-primary"
+                                  >
+                                    {rooms.map(rm => (
+                                      <option key={rm.id} value={rm.id}>
+                                        Room #{rm.room_number} ({rm.type} - ₹{rm.price}/n)
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
                               </div>
                               <div className="grid grid-cols-2 gap-2">
                                 <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-100">

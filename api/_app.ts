@@ -2070,6 +2070,54 @@ apiRouter.patch("/bookings/group/:bookingId", async (req, res) => {
     const { error } = await supabase.from("bookings").update(updatePayload).eq("booking_id", bookingId);
     if (error) throw error;
 
+    // Handle per-room room reassignments (room_assignments: { rowId: newRoomId })
+    const roomAssignments = req.body.room_assignments;
+    if (roomAssignments && typeof roomAssignments === 'object') {
+      const effectiveIn = nextCheckIn || String(groupRows[0].check_in).split('T')[0];
+      const effectiveOut = nextCheckOut || String(groupRows[0].check_out).split('T')[0];
+
+      for (const [rowIdStr, newRoomIdRaw] of Object.entries(roomAssignments)) {
+        const rowId = Number(rowIdStr);
+        const newRoomId = Number(newRoomIdRaw);
+        if (!Number.isFinite(rowId) || !Number.isFinite(newRoomId)) continue;
+        const targetRow = groupRows.find((r: any) => Number(r.id) === rowId);
+        if (!targetRow || Number(targetRow.room_id) === newRoomId) continue;
+
+        // Fetch new room details
+        const { data: newRoom, error: nrErr } = await supabase
+          .from("rooms")
+          .select("id, room_number, price")
+          .eq("id", newRoomId)
+          .maybeSingle();
+        if (nrErr || !newRoom) continue;
+
+        // Check conflicts on new room
+        const { data: conflicts } = await supabase
+          .from("bookings")
+          .select("id")
+          .eq("room_id", newRoomId)
+          .eq("status", "confirmed")
+          .neq("id", rowId)
+          .lt("check_in", effectiveOut)
+          .gt("check_out", effectiveIn);
+
+        if (conflicts && conflicts.length > 0) {
+          return res.status(409).json({
+            error: `Room #${newRoom.room_number} is already booked for these dates.`,
+          });
+        }
+
+        await supabase
+          .from("bookings")
+          .update({
+            room_id: newRoom.id,
+            room_number: newRoom.room_number,
+            room_price: Number(newRoom.price) || 0,
+          })
+          .eq("id", rowId);
+      }
+    }
+
     // Persist per-room (or group-level) AC / Geyser overrides
     const hasPerRoomAmenities = amenities && typeof amenities === 'object' && Object.keys(amenities).length > 0;
     const hasGroupAmenities = ac_type !== undefined || geyser_type !== undefined;
