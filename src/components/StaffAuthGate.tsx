@@ -73,12 +73,30 @@ export const StaffAuthGate: React.FC<StaffAuthGateProps> = ({
     const init = async () => {
       // Run session resume (unless user just signed out) and status check in parallel for instant load
       const statusPromise = fetch('/api/auth/status')
-        .then((res) => res.json().then((data) => ({ ok: res.ok, data })))
+        .then(async (res) => {
+          if (res.status === 429) return null;
+          const text = await res.text();
+          if (/rate exceeded/i.test(text)) return null;
+          try {
+            return { ok: res.ok, data: JSON.parse(text) };
+          } catch {
+            return null;
+          }
+        })
         .catch(() => null);
 
       const mePromise = !skipAutoResume
         ? fetch('/api/auth/me', { credentials: 'same-origin' })
-            .then((res) => (res.ok ? res.json() : null))
+            .then(async (res) => {
+              if (!res.ok || res.status === 429) return null;
+              const text = await res.text();
+              if (/rate exceeded/i.test(text)) return null;
+              try {
+                return JSON.parse(text);
+              } catch {
+                return null;
+              }
+            })
             .catch(() => null)
         : Promise.resolve(null);
 

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { X, Plus, Trash2, Printer, FileText, CreditCard, Receipt, Settings } from 'lucide-react';
+import { X, Plus, Trash2, Printer, FileText, CreditCard, Receipt, Settings, Send, FileDown, CheckCircle2, Star } from 'lucide-react';
 import {
   ChargeCategory,
   FolioCharge,
@@ -8,7 +8,12 @@ import {
   PmsBooking,
   StayFolio,
 } from './types';
-import { calculateNightsSafe, computeGroupFolioSummary, formatINR } from '../utils/gst';
+import {
+  calculateNightsSafe,
+  computeGroupFolioSummary,
+  formatINR,
+  isPaymentOnOrAfterCheckIn,
+} from '../utils/gst';
 
 interface StayFolioDrawerProps {
   groupBookings: PmsBooking[];
@@ -26,6 +31,9 @@ interface StayFolioDrawerProps {
     mode: 'GST' | 'Normal'
   ) => void;
   onEditGuest: (booking: PmsBooking) => void;
+  onShareConfirmationSlip?: (group: PmsBooking[], folio?: StayFolio) => void;
+  onDownloadConfirmationSlipPdf?: (group: PmsBooking[], folio?: StayFolio) => void;
+  onAskForReview?: (leadBooking: PmsBooking, group: PmsBooking[]) => void;
 }
 
 const CHARGE_CATEGORIES: ChargeCategory[] = [
@@ -52,6 +60,9 @@ export const StayFolioDrawer: React.FC<StayFolioDrawerProps> = ({
   onGenerateGstBill,
   onGenerateMoneyReceipt,
   onEditGuest,
+  onShareConfirmationSlip,
+  onDownloadConfirmationSlipPdf,
+  onAskForReview,
 }) => {
   const lead = groupBookings[0];
   const bookingKey = lead?.booking_id || String(lead?.id || '');
@@ -75,6 +86,8 @@ export const StayFolioDrawer: React.FC<StayFolioDrawerProps> = ({
   const [payMethod, setPayMethod] = useState<PaymentMethod>('UPI');
   const [payRef, setPayRef] = useState('');
   const [payNote, setPayNote] = useState('');
+  const [quickSettleMethod, setQuickSettleMethod] = useState<PaymentMethod>('UPI');
+  const [settledToast, setSettledToast] = useState<string | null>(null);
 
   const summary = useMemo(
     () => computeGroupFolioSummary(groupBookings, folio, billPreviewMode),
@@ -157,6 +170,27 @@ export const StayFolioDrawer: React.FC<StayFolioDrawerProps> = ({
     await onSaveFolio(bookingKey, nextFolio);
   };
 
+  const handleQuickSettle = async () => {
+    const due = Math.round(summary.balanceDue);
+    if (due <= 0 || saving) return;
+    const newPayment: FolioPayment = {
+      id: `PAY-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      date: todayIso,
+      amount: due,
+      method: quickSettleMethod,
+      note: 'Checkout full settlement',
+    };
+    const nextFolio: StayFolio = {
+      booking_id: bookingKey,
+      charges,
+      payments: [...payments, newPayment],
+      updated_at: new Date().toISOString(),
+    };
+    await onSaveFolio(bookingKey, nextFolio);
+    setSettledToast(`Settled ${formatINR(due, 0)} via ${quickSettleMethod}`);
+    window.setTimeout(() => setSettledToast(null), 5000);
+  };
+
   const roomNumbersLabel = groupBookings.map((b) => `#${b.room_number}`).join(', ');
 
   return (
@@ -229,6 +263,52 @@ export const StayFolioDrawer: React.FC<StayFolioDrawerProps> = ({
             </p>
           </div>
         </div>
+
+        {/* One-Tap Quick Settle Bar for Faster Checkout */}
+        {summary.balanceDue > 0 ? (
+          <div className="px-4 sm:px-6 py-2.5 bg-amber-50/90 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-1 flex-wrap">
+              <span className="text-[11px] font-bold text-amber-900 mr-1">Quick Settle:</span>
+              {PAYMENT_METHODS.map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setQuickSettleMethod(m)}
+                  className={`px-2 py-1 rounded-md text-[10px] font-bold border transition-colors ${
+                    quickSettleMethod === m
+                      ? 'bg-amber-700 text-white border-amber-700'
+                      : 'bg-white text-amber-900 border-amber-200 hover:bg-amber-100'
+                  }`}
+                >
+                  {m === 'Bank Transfer' ? 'Bank' : m}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={handleQuickSettle}
+              className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors shadow-xs"
+            >
+              <CheckCircle2 size={13} />
+              <span>{saving ? 'Settling...' : `Settle ${formatINR(summary.balanceDue, 0)}`}</span>
+            </button>
+          </div>
+        ) : settledToast ? (
+          <div className="px-4 sm:px-6 py-2 bg-emerald-50 border-b border-emerald-200 flex items-center justify-between gap-2 shrink-0">
+            <span className="text-xs font-bold text-emerald-800 inline-flex items-center gap-1.5">
+              <CheckCircle2 size={14} className="text-emerald-600" />
+              {settledToast} · Ready for bill &amp; receipt
+            </span>
+            <button
+              type="button"
+              onClick={() => onGenerateMoneyReceipt(lead, groupBookings, folio, billPreviewMode)}
+              className="text-[11px] font-bold text-emerald-800 underline hover:text-emerald-950"
+            >
+              Receipt
+            </button>
+          </div>
+        ) : null}
 
         {/* Segmented Tabs */}
         <div className="px-5 sm:px-6 pt-3 pb-2 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
@@ -336,18 +416,24 @@ export const StayFolioDrawer: React.FC<StayFolioDrawerProps> = ({
                   <span>Grand Total ({billPreviewMode})</span>
                   <span className="font-mono tabular-nums">{formatINR(summary.grandTotal)}</span>
                 </div>
-                <div className="flex justify-between text-xs text-emerald-700">
-                  <span>Advance paid at booking</span>
-                  <span className="font-mono tabular-nums">-{formatINR(summary.initialAdvance)}</span>
-                </div>
-                {summary.ledgerPaid > 0 && (
+                {summary.advancePaid > 0 && (
                   <div className="flex justify-between text-xs text-emerald-700">
-                    <span>Ledger payments ({payments.length})</span>
-                    <span className="font-mono tabular-nums">-{formatINR(summary.ledgerPaid)}</span>
+                    <span>Advance paid (before check-in)</span>
+                    <span className="font-mono tabular-nums">-{formatINR(summary.advancePaid)}</span>
+                  </div>
+                )}
+                {summary.checkInPaid > 0 && (
+                  <div className="flex justify-between text-xs text-emerald-700 font-medium">
+                    <span>
+                      {summary.isCheckInFullPayment
+                        ? 'Check-In Full Payment'
+                        : 'Check-In Payment'}
+                    </span>
+                    <span className="font-mono tabular-nums">-{formatINR(summary.checkInPaid)}</span>
                   </div>
                 )}
                 <div className="pt-2 border-t border-dashed border-slate-200 flex justify-between font-semibold">
-                  <span>Balance Due</span>
+                  <span>{summary.isCheckInFullPayment ? 'Settled (Check-In Full Payment)' : 'Balance Due'}</span>
                   <span className={`font-mono tabular-nums ${summary.balanceDue > 0 ? 'text-rose-600' : 'text-emerald-700'}`}>
                     {formatINR(summary.balanceDue)}
                   </span>
@@ -541,8 +627,18 @@ export const StayFolioDrawer: React.FC<StayFolioDrawerProps> = ({
                 {summary.initialAdvance > 0 && (
                   <div className="px-4 py-3 flex items-center justify-between gap-3 bg-emerald-50/40">
                     <div>
-                      <p className="text-sm font-medium text-slate-900">Booking Advance</p>
-                      <p className="text-xs text-slate-500">Captured when reservation was created</p>
+                      <p className="text-sm font-medium text-slate-900">
+                        {summary.isInitialPaymentAtCheckIn
+                          ? summary.isCheckInFullPayment
+                            ? 'Check-In Full Payment'
+                            : 'Check-In Payment'
+                          : 'Booking Advance'}
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        {summary.isInitialPaymentAtCheckIn
+                          ? 'Paid on check-in date'
+                          : 'Captured before check-in'}
+                      </p>
                     </div>
                     <span className="font-mono text-sm font-semibold text-emerald-700 tabular-nums">
                       {formatINR(summary.initialAdvance)}
@@ -555,30 +651,49 @@ export const StayFolioDrawer: React.FC<StayFolioDrawerProps> = ({
                     No payments logged yet.
                   </p>
                 ) : (
-                  payments.map((p) => (
-                    <div key={p.id} className="px-4 py-3 flex items-center justify-between gap-3 bg-white">
-                      <div className="min-w-0">
-                        <p className="text-sm font-medium text-slate-900">
-                          {p.method} {p.reference ? `· ${p.reference}` : ''}
-                        </p>
-                        <p className="text-xs text-slate-500 font-mono tabular-nums truncate">
-                          {formatDate(p.date)}{p.note ? ` · ${p.note}` : ''}
-                        </p>
+                  payments.map((p) => {
+                    const isCheckIn = isPaymentOnOrAfterCheckIn(p.date, lead.check_in);
+                    const badgeLabel = isCheckIn
+                      ? summary.balanceDue <= 0
+                        ? 'Check-In Full Payment'
+                        : 'Check-In Payment'
+                      : 'Advance';
+                    return (
+                      <div key={p.id} className="px-4 py-3 flex items-center justify-between gap-3 bg-white">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <p className="text-sm font-medium text-slate-900">
+                              {p.method} {p.reference ? `· ${p.reference}` : ''}
+                            </p>
+                            <span
+                              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                                isCheckIn
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : 'bg-sky-50 text-sky-700'
+                              }`}
+                            >
+                              {badgeLabel}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-500 font-mono tabular-nums truncate">
+                            {formatDate(p.date)}{p.note ? ` · ${p.note}` : ''}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-mono text-sm font-semibold text-emerald-700 tabular-nums">
+                            {formatINR(p.amount)}
+                          </span>
+                          <button
+                            onClick={() => handleDeletePayment(p.id)}
+                            className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                            title="Delete payment entry"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className="font-mono text-sm font-semibold text-emerald-700 tabular-nums">
-                          {formatINR(p.amount)}
-                        </span>
-                        <button
-                          onClick={() => handleDeletePayment(p.id)}
-                          className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
-                          title="Delete payment entry"
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </>
@@ -611,6 +726,43 @@ export const StayFolioDrawer: React.FC<StayFolioDrawerProps> = ({
             Money Receipt ({billPreviewMode})
             {summary.balanceDue > 0 ? ` · Due ${formatINR(summary.balanceDue, 0)}` : ' · Paid'}
           </button>
+          {(onShareConfirmationSlip || onDownloadConfirmationSlipPdf) && (
+            <div className="flex items-center gap-2">
+              {onShareConfirmationSlip && (
+                <button
+                  type="button"
+                  onClick={() => onShareConfirmationSlip(groupBookings, folio)}
+                  className="flex-1 h-9 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <Send size={14} />
+                  Send Confirmation Slip (WhatsApp)
+                </button>
+              )}
+              {onDownloadConfirmationSlipPdf && (
+                <button
+                  type="button"
+                  onClick={() => onDownloadConfirmationSlipPdf(groupBookings, folio)}
+                  className="h-9 px-3 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors shrink-0"
+                  title="Print Confirmation (same as Reservations)"
+                >
+                  <FileDown size={14} />
+                  Print Confirmation
+                </button>
+              )}
+            </div>
+          )}
+          {onAskForReview && (
+            <button
+              type="button"
+              onClick={() => onAskForReview(lead, groupBookings)}
+              disabled={!lead.guest_phone}
+              className="w-full h-9 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 disabled:opacity-50 disabled:cursor-not-allowed text-amber-900 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+              title={lead.guest_phone ? 'Send Google Review link on WhatsApp' : 'Add guest phone number first'}
+            >
+              <Star size={14} className="text-amber-500 fill-amber-400" />
+              Ask for Review (WhatsApp)
+            </button>
+          )}
         </div>
       </div>
     </div>

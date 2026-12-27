@@ -1,19 +1,61 @@
-import React, { useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, CalendarDays, Plus } from 'lucide-react';
-import { FolioLedgerMap, PmsBooking, PmsRoom } from './types';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  CalendarDays,
+  Plus,
+  Loader2,
+  Check,
+  AlertCircle,
+  GripVertical,
+  Wrench,
+  X,
+} from 'lucide-react';
+import { FolioLedgerMap, PmsBooking, PmsRoom, RoomMaintenanceBlock } from './types';
 import { calculateNightsSafe, computeGroupFolioSummary } from '../utils/gst';
+
+export interface TapeChartReschedulePayload {
+  booking: PmsBooking;
+  newCheckIn: string;
+  newCheckOut: string;
+  newRoomId: number;
+  newRoomNumber: string;
+}
 
 interface TapeChartProps {
   rooms: PmsRoom[];
   bookings: PmsBooking[];
   folioLedger: FolioLedgerMap;
   todayDate: string;
+  maintenanceBlocks?: RoomMaintenanceBlock[];
+  onAddMaintenanceBlock?: (block: Omit<RoomMaintenanceBlock, 'id' | 'created_at'>) => Promise<void>;
+  onRemoveMaintenanceBlock?: (id: string) => Promise<void>;
   onSelectEmptyCell: (roomNumber: string, dateStr: string) => void;
   onOpenStayFolio: (booking: PmsBooking) => void;
+  onRescheduleBooking?: (payload: TapeChartReschedulePayload) => Promise<{ success: boolean; error?: string }>;
 }
 
+type DragMode = 'move' | 'resize-left' | 'resize-right';
+
+interface ActiveDragState {
+  booking: PmsBooking;
+  mode: DragMode;
+  origRowIdx: number;
+  startX: number;
+  startY: number;
+  didMove: boolean;
+  previewCheckIn: string;
+  previewCheckOut: string;
+  previewRowIdx: number;
+  hasConflict: boolean;
+  conflictLabel: string;
+}
+
+const ROW_HEIGHT = 54;
+
 function addDays(dateStr: string, days: number): string {
-  const d = new Date(`${dateStr}T00:00:00`);
+  const clean = String(dateStr || '').split('T')[0];
+  const d = new Date(`${clean}T00:00:00`);
   d.setDate(d.getDate() + days);
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
@@ -21,18 +63,51 @@ function addDays(dateStr: string, days: number): string {
   return `${y}-${m}-${day}`;
 }
 
+function shortDateLabel(iso: string): string {
+  const d = new Date(`${iso}T00:00:00`);
+  if (isNaN(d.getTime())) return iso;
+  return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
+}
+
 export const TapeChart: React.FC<TapeChartProps> = ({
   rooms,
   bookings,
   folioLedger,
   todayDate,
+  maintenanceBlocks = [],
+  onAddMaintenanceBlock,
+  onRemoveMaintenanceBlock,
   onSelectEmptyCell,
   onOpenStayFolio,
+  onRescheduleBooking,
 }) => {
   const [startDate, setStartDate] = useState(addDays(todayDate, -1));
   const [windowDays, setWindowDays] = useState<7 | 14 | 30>(14);
   const [floorFilter, setFloorFilter] = useState<string>('all');
+  const [onlyDueFilter, setOnlyDueFilter] = useState(false);
   const [mobileDay, setMobileDay] = useState(todayDate);
+
+  // Quick Room Maintenance block form state
+  const [showMaintForm, setShowMaintForm] = useState(false);
+  const [maintRoomId, setMaintRoomId] = useState<string>('');
+  const [maintStart, setMaintStart] = useState(todayDate);
+  const [maintEnd, setMaintEnd] = useState(addDays(todayDate, 2));
+  const [maintReason, setMaintReason] = useState('AC Repair');
+  const [savingMaint, setSavingMaint] = useState(false);
+
+  const [dragState, setDragState] = useState<ActiveDragState | null>(null);
+  const [savingId, setSavingId] = useState<number | null>(null);
+  const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  const dragRef = useRef<ActiveDragState | null>(null);
+  const suppressClickRef = useRef<boolean>(false);
+
+  const showNotice = useCallback((type: 'success' | 'error', text: string) => {
+    setNotice({ type, text });
+    window.setTimeout(() => {
+      setNotice((prev) => (prev?.text === text ? null : prev));
+    }, 3500);
+  }, []);
 
   const days = useMemo(() => {
     const arr: { iso: string; dayShort: string; dateNum: number; monthShort: string; isWeekend: boolean; isToday: boolean }[] = [];
@@ -99,6 +174,209 @@ export const TapeChart: React.FC<TapeChartProps> = ({
     return { label: 'Due', due: summary.balanceDue };
   };
 
+  const dueSummary = useMemo(() => {
+    const seenGroups = new Set<string>();
+    let count = 0;
+    let totalDue = 0;
+    confirmedBookings.forEach((b) => {
+      if (b.check_out <= startDate || b.check_in >= endDate) return;
+      const key = b.booking_id || String(b.id);
+      if (seenGroups.has(key)) return;
+      seenGroups.add(key);
+      const group = bookingsByGroup.get(key) || [b];
+      const folio = folioLedger[key];
+      const summary = computeGroupFolioSummary(group, folio, 'Normal');
+      if (summary.balanceDue > 0) {
+        count += 1;
+        totalDue += summary.balanceDue;
+      }
+    });
+    return { count, totalDue: Math.round(totalDue) };
+  }, [confirmedBookings, bookingsByGroup, folioLedger, startDate, endDate]);
+
+  const checkConflict = useCallback(
+    (excludeId: number, targetRoom: PmsRoom, checkIn: string, checkOut: string): { hasConflict: boolean; label: string } => {
+      const maintConflict = maintenanceBlocks.find((m) => {
+        const sameRoom =
+          Number(m.room_id) === Number(targetRoom.id) ||
+          String(m.room_number) === String(targetRoom.room_number);
+        if (!sameRoom) return false;
+        return m.start_date < checkOut && m.end_date > checkIn;
+      });
+      if (maintConflict) {
+        return {
+          hasConflict: true,
+          label: `Blocked: ${maintConflict.reason || 'Maintenance'}`,
+        };
+      }
+      const conflict = confirmedBookings.find((b) => {
+        if (b.id === excludeId) return false;
+        const sameRoom =
+          Number(b.room_id) === Number(targetRoom.id) ||
+          String(b.room_number) === String(targetRoom.room_number);
+        if (!sameRoom) return false;
+        return b.check_in < checkOut && b.check_out > checkIn;
+      });
+      if (!conflict) return { hasConflict: false, label: '' };
+      return {
+        hasConflict: true,
+        label: `Conflict: ${conflict.guest_name} (${shortDateLabel(conflict.check_in)}–${shortDateLabel(conflict.check_out)})`,
+      };
+    },
+    [confirmedBookings]
+  );
+
+  const cellWidth = windowDays === 7 ? 120 : windowDays === 14 ? 86 : 56;
+
+  // Pointer drag listeners (handles left-resize, right-resize, and full-bar move cleanly!)
+  const startDrag = useCallback(
+    (e: React.PointerEvent, booking: PmsBooking, rowIdx: number, mode: DragMode) => {
+      if (!onRescheduleBooking || savingId !== null) return;
+      if (e.button !== 0) return;
+      e.stopPropagation();
+      e.preventDefault();
+
+      const origIn = String(booking.check_in || '').split('T')[0];
+      const origOut = String(booking.check_out || '').split('T')[0];
+
+      const initial: ActiveDragState = {
+        booking,
+        mode,
+        origRowIdx: rowIdx,
+        startX: e.clientX,
+        startY: e.clientY,
+        didMove: false,
+        previewCheckIn: origIn,
+        previewCheckOut: origOut,
+        previewRowIdx: rowIdx,
+        hasConflict: false,
+        conflictLabel: '',
+      };
+      dragRef.current = initial;
+      setDragState(initial);
+    },
+    [onRescheduleBooking, savingId]
+  );
+
+  useEffect(() => {
+    if (!dragState) return;
+
+    const handleMove = (e: PointerEvent) => {
+      const cur = dragRef.current;
+      if (!cur) return;
+
+      const dx = e.clientX - cur.startX;
+      const dy = e.clientY - cur.startY;
+      const movedEnough = cur.didMove || Math.abs(dx) > 5 || Math.abs(dy) > 5;
+      if (!movedEnough) return;
+
+      const dayDelta = Math.round(dx / cellWidth);
+      const origIn = String(cur.booking.check_in || '').split('T')[0];
+      const origOut = String(cur.booking.check_out || '').split('T')[0];
+
+      let nextIn = origIn;
+      let nextOut = origOut;
+      let nextRowIdx = cur.origRowIdx;
+
+      if (cur.mode === 'resize-right') {
+        const candidateOut = addDays(origOut, dayDelta);
+        const minOut = addDays(origIn, 1);
+        nextOut = candidateOut >= minOut ? candidateOut : minOut;
+      } else if (cur.mode === 'resize-left') {
+        const candidateIn = addDays(origIn, dayDelta);
+        const maxIn = addDays(origOut, -1);
+        nextIn = candidateIn <= maxIn ? candidateIn : maxIn;
+      } else {
+        nextIn = addDays(origIn, dayDelta);
+        nextOut = addDays(origOut, dayDelta);
+        const rowDelta = Math.round(dy / ROW_HEIGHT);
+        nextRowIdx = Math.max(0, Math.min(sortedRooms.length - 1, cur.origRowIdx + rowDelta));
+      }
+
+      const targetRoom = sortedRooms[nextRowIdx];
+      const { hasConflict, label } = targetRoom
+        ? checkConflict(cur.booking.id, targetRoom, nextIn, nextOut)
+        : { hasConflict: true, label: 'Invalid room' };
+
+      const updated: ActiveDragState = {
+        ...cur,
+        didMove: true,
+        previewCheckIn: nextIn,
+        previewCheckOut: nextOut,
+        previewRowIdx: nextRowIdx,
+        hasConflict,
+        conflictLabel: label,
+      };
+      dragRef.current = updated;
+      setDragState(updated);
+    };
+
+    const handleUp = async () => {
+      const cur = dragRef.current;
+      dragRef.current = null;
+      setDragState(null);
+      if (!cur || !cur.didMove) return;
+
+      // Prevent the subsequent click event from opening the folio drawer
+      suppressClickRef.current = true;
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 150);
+
+      const origIn = String(cur.booking.check_in || '').split('T')[0];
+      const origOut = String(cur.booking.check_out || '').split('T')[0];
+      const targetRoom = sortedRooms[cur.previewRowIdx];
+      if (!targetRoom) return;
+
+      const changed =
+        cur.previewCheckIn !== origIn ||
+        cur.previewCheckOut !== origOut ||
+        Number(targetRoom.id) !== Number(cur.booking.room_id);
+
+      if (!changed) return;
+
+      if (cur.hasConflict) {
+        showNotice('error', cur.conflictLabel || 'Dates overlap another booking on this room.');
+        return;
+      }
+
+      if (!onRescheduleBooking) return;
+
+      setSavingId(cur.booking.id);
+      try {
+        const res = await onRescheduleBooking({
+          booking: cur.booking,
+          newCheckIn: cur.previewCheckIn,
+          newCheckOut: cur.previewCheckOut,
+          newRoomId: targetRoom.id,
+          newRoomNumber: String(targetRoom.room_number),
+        });
+        if (res.success) {
+          const n = calculateNightsSafe(cur.previewCheckIn, cur.previewCheckOut);
+          showNotice(
+            'success',
+            `Updated ${cur.booking.guest_name}: Rm #${targetRoom.room_number} · ${shortDateLabel(cur.previewCheckIn)} → ${shortDateLabel(cur.previewCheckOut)} (${n}n)`
+          );
+        } else {
+          showNotice('error', res.error || 'Could not update booking.');
+        }
+      } catch (err: any) {
+        showNotice('error', err?.message || 'Could not update booking.');
+      } finally {
+        setSavingId(null);
+      }
+    };
+
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+    window.addEventListener('pointercancel', handleUp);
+    return () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+      window.removeEventListener('pointercancel', handleUp);
+    };
+  }, [dragState !== null, cellWidth, sortedRooms, checkConflict, onRescheduleBooking, showNotice]);
+
   // Precompute room bars inside the visible window
   const roomBars = useMemo(() => {
     const map = new Map<string, { booking: PmsBooking; startIdx: number; span: number; startsBefore: boolean; endsAfter: boolean }[]>();
@@ -150,16 +428,34 @@ export const TapeChart: React.FC<TapeChartProps> = ({
     });
   }, [sortedRooms, confirmedBookings, mobileDay]);
 
-  const cellWidth = windowDays === 7 ? 120 : windowDays === 14 ? 86 : 56;
+  const computeBarGeometry = (checkIn: string, checkOut: string) => {
+    if (checkOut <= startDate || checkIn >= endDate) return null;
+    const clampedStart = checkIn < startDate ? startDate : checkIn;
+    const clampedEnd = checkOut > endDate ? endDate : checkOut;
+    const startIdx = Math.max(0, days.findIndex((d) => d.iso === clampedStart));
+    const span = Math.max(
+      1,
+      Math.round(
+        (new Date(`${clampedEnd}T00:00:00`).getTime() - new Date(`${clampedStart}T00:00:00`).getTime()) /
+          86400000
+      )
+    );
+    return {
+      leftPx: startIdx * cellWidth + 3,
+      widthPx: Math.max(span * cellWidth - 6, 36),
+      startsBefore: checkIn < startDate,
+      endsAfter: checkOut > endDate,
+    };
+  };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       {/* Header Controls */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <h2 className="text-2xl font-semibold tracking-tight text-slate-900">Tape Chart</h2>
           <p className="text-sm text-slate-500 mt-0.5">
-            Multi-day reservation timeline · tap a stay bar for folio & payments, or an empty cell to book
+            Drag bar edges to extend/shorten dates, drag a bar to move rooms, or tap for folio &amp; payments
           </p>
         </div>
 
@@ -230,8 +526,193 @@ export const TapeChart: React.FC<TapeChartProps> = ({
               ))}
             </div>
           )}
+
+          {/* Unpaid Balance Highlight Toggle */}
+          <button
+            type="button"
+            onClick={() => setOnlyDueFilter((v) => !v)}
+            className={`h-9 px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+              onlyDueFilter
+                ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
+                : dueSummary.count > 0
+                  ? 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
+                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+            }`}
+            title="Highlight stays with unpaid balance"
+          >
+            <span
+              className={`w-2 h-2 rounded-full ${
+                onlyDueFilter ? 'bg-white' : dueSummary.count > 0 ? 'bg-rose-500' : 'bg-emerald-500'
+              }`}
+            />
+            <span>
+              {dueSummary.count > 0
+                ? `${dueSummary.count} Due · ₹${dueSummary.totalDue.toLocaleString('en-IN')}`
+                : 'All Paid'}
+            </span>
+          </button>
+
+          {/* Block Room Maintenance Button */}
+          {onAddMaintenanceBlock && (
+            <button
+              type="button"
+              onClick={() => {
+                if (!maintRoomId && sortedRooms[0]) setMaintRoomId(String(sortedRooms[0].id));
+                setShowMaintForm((v) => !v);
+              }}
+              className={`h-9 px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                showMaintForm
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <Wrench size={13} />
+              <span>Block Room</span>
+            </button>
+          )}
         </div>
       </div>
+
+      {/* Inline Room Maintenance Block Form */}
+      {showMaintForm && onAddMaintenanceBlock && (
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const room = rooms.find((r) => String(r.id) === maintRoomId) || sortedRooms[0];
+            if (!room || !maintStart || !maintEnd || maintEnd <= maintStart) {
+              showNotice('error', 'Choose a room and ensure end date is after start date.');
+              return;
+            }
+            setSavingMaint(true);
+            try {
+              await onAddMaintenanceBlock({
+                room_id: room.id,
+                room_number: String(room.room_number),
+                start_date: maintStart,
+                end_date: maintEnd,
+                reason: maintReason.trim() || 'Maintenance',
+              });
+              showNotice('success', `Blocked Room #${room.room_number} (${shortDateLabel(maintStart)} – ${shortDateLabel(maintEnd)})`);
+              setShowMaintForm(false);
+            } catch {
+              showNotice('error', 'Could not save maintenance block.');
+            } finally {
+              setSavingMaint(false);
+            }
+          }}
+          className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 flex flex-wrap items-end gap-3"
+        >
+          <div className="space-y-1 min-w-[140px]">
+            <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Room</label>
+            <select
+              value={maintRoomId}
+              onChange={(e) => setMaintRoomId(e.target.value)}
+              className="w-full h-9 px-2.5 rounded-lg bg-white border border-slate-200 text-xs font-semibold outline-none focus:border-primary"
+            >
+              {sortedRooms.map((r) => (
+                <option key={r.id} value={String(r.id)}>
+                  Room {r.room_number} — {r.type}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="space-y-1">
+            <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">From</label>
+            <input
+              type="date"
+              required
+              value={maintStart}
+              onChange={(e) => setMaintStart(e.target.value)}
+              className="h-9 px-2.5 rounded-lg bg-white border border-slate-200 text-xs font-mono outline-none focus:border-primary"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Until (Check-out)</label>
+            <input
+              type="date"
+              required
+              value={maintEnd}
+              onChange={(e) => setMaintEnd(e.target.value)}
+              className="h-9 px-2.5 rounded-lg bg-white border border-slate-200 text-xs font-mono outline-none focus:border-primary"
+            />
+          </div>
+          <div className="space-y-1 flex-1 min-w-[180px]">
+            <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Reason</label>
+            <input
+              type="text"
+              value={maintReason}
+              onChange={(e) => setMaintReason(e.target.value)}
+              placeholder="AC Repair, Painting, Deep Clean..."
+              className="w-full h-9 px-2.5 rounded-lg bg-white border border-slate-200 text-xs outline-none focus:border-primary"
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="submit"
+              disabled={savingMaint}
+              className="h-9 px-3.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5"
+            >
+              <Wrench size={13} />
+              {savingMaint ? 'Saving...' : 'Block Dates'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowMaintForm(false)}
+              className="h-9 px-2.5 rounded-lg bg-white border border-slate-200 text-slate-600 hover:bg-slate-100"
+              aria-label="Close maintenance form"
+            >
+              <X size={14} />
+            </button>
+          </div>
+          <div className="w-full flex flex-wrap items-center gap-1.5 pt-1">
+            <span className="text-[10px] font-bold text-slate-400">Quick:</span>
+            {['AC Repair', 'Plumbing', 'Deep Clean', 'Painting', 'Out of Order'].map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => setMaintReason(preset)}
+                className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border transition-colors ${
+                  maintReason === preset
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-600 border-slate-200 hover:border-slate-400'
+                }`}
+              >
+                {preset}
+              </button>
+            ))}
+          </div>
+        </form>
+      )}
+
+      {/* Live drag feedback / save status banner */}
+      {(notice || savingId !== null) && (
+        <div
+          className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold border ${
+            savingId !== null
+              ? 'bg-sky-50 border-sky-200 text-sky-800'
+              : notice?.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-700'
+          }`}
+        >
+          {savingId !== null ? (
+            <>
+              <Loader2 size={14} className="animate-spin" />
+              <span>Saving booking schedule change...</span>
+            </>
+          ) : notice?.type === 'success' ? (
+            <>
+              <Check size={14} />
+              <span>{notice.text}</span>
+            </>
+          ) : (
+            <>
+              <AlertCircle size={14} />
+              <span>{notice?.text}</span>
+            </>
+          )}
+        </div>
+      )}
 
       {/* Mobile Day-Stepped Room Timeline */}
       <div className="md:hidden space-y-3">
@@ -317,8 +798,8 @@ export const TapeChart: React.FC<TapeChartProps> = ({
         </div>
       </div>
 
-      {/* Desktop Multi-Day Gantt Tape Chart */}
-      <div className="hidden md:block bg-white border border-slate-200 rounded-xl overflow-hidden">
+      {/* Desktop Multi-Day Interactive Gantt Tape Chart */}
+      <div className={`hidden md:block bg-white border border-slate-200 rounded-xl overflow-hidden ${dragState?.didMove ? 'select-none' : ''}`}>
         <div className="overflow-x-auto pms-scroll">
           <div style={{ minWidth: `${176 + windowDays * cellWidth}px` }}>
             {/* Calendar Header Row */}
@@ -363,14 +844,29 @@ export const TapeChart: React.FC<TapeChartProps> = ({
 
             {/* Room Rows */}
             <div className="divide-y divide-slate-200">
-              {sortedRooms.map((room) => {
+              {sortedRooms.map((room, rowIdx) => {
                 const rNum = String(room.room_number);
                 const bars = roomBars.get(rNum) || [];
+                const isDropTargetRow = Boolean(dragState?.didMove && dragState.previewRowIdx === rowIdx);
+                const previewGeom =
+                  isDropTargetRow && dragState
+                    ? computeBarGeometry(dragState.previewCheckIn, dragState.previewCheckOut)
+                    : null;
 
                 return (
-                  <div key={room.id} className="flex relative h-[54px] group">
+                  <div
+                    key={room.id}
+                    style={{ height: `${ROW_HEIGHT}px` }}
+                    className={`flex relative group ${isDropTargetRow ? 'bg-sky-50/40' : ''}`}
+                  >
                     {/* Sticky Room Label */}
-                    <div className="w-[176px] shrink-0 px-4 border-r border-slate-200 sticky left-0 z-10 bg-white group-hover:bg-slate-50 flex flex-col justify-center transition-colors">
+                    <div
+                      className={`w-[176px] shrink-0 px-4 border-r border-slate-200 sticky left-0 z-10 flex flex-col justify-center transition-colors ${
+                        isDropTargetRow
+                          ? 'bg-sky-50 text-sky-900'
+                          : 'bg-white group-hover:bg-slate-50'
+                      }`}
+                    >
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-mono text-sm font-semibold text-slate-900 tabular-nums">
                           {rNum}
@@ -397,12 +893,60 @@ export const TapeChart: React.FC<TapeChartProps> = ({
                               ? 'bg-primary-light/25'
                               : d.isWeekend
                                 ? 'bg-slate-50/60'
-                                : 'bg-white'
+                                : 'bg-white/70'
                           }`}
                           title={`Book Room ${rNum} from ${d.iso}`}
                           aria-label={`Book Room ${rNum} from ${d.iso}`}
                         />
                       ))}
+
+                      {/* Room Maintenance / Out-of-Order Blocks */}
+                      {maintenanceBlocks
+                        .filter(
+                          (m) =>
+                            (Number(m.room_id) === Number(room.id) || String(m.room_number) === rNum) &&
+                            m.end_date > startDate &&
+                            m.start_date < endDate
+                        )
+                        .map((block) => {
+                          const geom = computeBarGeometry(block.start_date, block.end_date);
+                          if (!geom) return null;
+                          return (
+                            <div
+                              key={block.id}
+                              style={{
+                                left: `${geom.leftPx}px`,
+                                width: `${geom.widthPx}px`,
+                                backgroundImage:
+                                  'repeating-linear-gradient(135deg, rgba(190,18,60,0.08) 0px, rgba(190,18,60,0.08) 6px, rgba(255,241,242,0.95) 6px, rgba(255,241,242,0.95) 12px)',
+                              }}
+                              className={`absolute top-[7px] bottom-[7px] px-2 flex items-center justify-between gap-1.5 border border-dashed border-rose-400 text-rose-800 z-[4] ${
+                                geom.startsBefore ? 'rounded-l-none' : 'rounded-l-md'
+                              } ${geom.endsAfter ? 'rounded-r-none' : 'rounded-r-md'}`}
+                              title={`Maintenance: ${block.reason} (${block.start_date} to ${block.end_date})`}
+                            >
+                              <div className="flex items-center gap-1 min-w-0">
+                                <Wrench size={11} className="shrink-0 text-rose-600" />
+                                <span className="truncate text-[10px] font-bold">
+                                  {block.reason || 'Out of Order'}
+                                </span>
+                              </div>
+                              {onRemoveMaintenanceBlock && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onRemoveMaintenanceBlock(block.id);
+                                  }}
+                                  className="p-0.5 rounded hover:bg-rose-200/70 text-rose-700 shrink-0"
+                                  title="Remove maintenance block"
+                                >
+                                  <X size={11} />
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
 
                       {/* Stay Bars */}
                       {bars.map(({ booking, startIdx, span, startsBefore, endsAfter }) => {
@@ -410,43 +954,133 @@ export const TapeChart: React.FC<TapeChartProps> = ({
                         const widthPx = span * cellWidth - 6;
                         const payState = getStayPaymentState(booking);
                         const isSettled = payState.due <= 0;
+                        const hasDue = payState.due > 0;
                         const nights = calculateNightsSafe(booking.check_in, booking.check_out);
+                        const isBeingDragged = Boolean(dragState?.didMove && dragState.booking.id === booking.id);
+                        const isSavingThis = savingId === booking.id;
+                        const dimmedByFilter = onlyDueFilter && !hasDue;
 
                         return (
-                          <button
+                          <div
                             key={`${booking.id}-${booking.room_number}`}
-                            type="button"
+                            onPointerDown={(e) => startDrag(e, booking, rowIdx, 'move')}
                             onClick={(e) => {
                               e.stopPropagation();
+                              if (suppressClickRef.current) return;
                               onOpenStayFolio(booking);
                             }}
                             style={{ left: `${leftPx}px`, width: `${Math.max(widthPx, 36)}px` }}
-                            className={`absolute top-[7px] bottom-[7px] px-2.5 flex items-center justify-between gap-2 text-left transition-all z-[5] border ${
+                            className={`group/bar absolute top-[7px] bottom-[7px] px-2.5 flex items-center justify-between gap-1.5 text-left transition-all z-[5] border ${
+                              onRescheduleBooking ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
+                            } ${
+                              isBeingDragged
+                                ? 'opacity-35 scale-[0.99]'
+                                : dimmedByFilter
+                                  ? 'opacity-20'
+                                  : 'opacity-100'
+                            } ${
                               startsBefore ? 'rounded-l-none' : 'rounded-l-md'
                             } ${endsAfter ? 'rounded-r-none' : 'rounded-r-md'} ${
                               booking.is_billed
                                 ? 'bg-slate-800 hover:bg-slate-900 border-slate-900 text-white'
                                 : isSettled
                                   ? 'bg-primary hover:bg-primary-hover border-primary text-white'
-                                  : 'bg-white hover:bg-amber-50 border-amber-400 text-slate-900 shadow-xs'
+                                  : 'bg-amber-50 hover:bg-amber-100 border-amber-400 border-l-4 border-l-rose-500 text-slate-900 shadow-xs'
                             }`}
-                            title={`${booking.guest_name} · ${booking.check_in} to ${booking.check_out} (${nights}n) · ${payState.due > 0 ? `Due ₹${Math.round(payState.due)}` : payState.label}`}
+                            title={`${booking.guest_name} · ${booking.check_in} to ${booking.check_out} (${nights}n)${hasDue ? ` · Balance Due ₹${Math.round(payState.due).toLocaleString('en-IN')}` : ' · Paid'} · Drag edges to extend/shorten, drag bar to move room`}
                           >
-                            <span className="truncate text-xs font-semibold leading-none">
-                              {booking.guest_name}
-                            </span>
-                            {widthPx > 90 && (
-                              <span
-                                className={`text-[10px] font-mono tabular-nums shrink-0 ${
-                                  booking.is_billed || isSettled ? 'text-white/80' : 'text-amber-700 font-semibold'
-                                }`}
+                            {/* Left resize handle (change check-in date) */}
+                            {onRescheduleBooking && !startsBefore && (
+                              <div
+                                onPointerDown={(e) => startDrag(e, booking, rowIdx, 'resize-left')}
+                                onClick={(e) => e.stopPropagation()}
+                                title="Drag to change check-in date"
+                                className="absolute left-0 top-0 bottom-0 w-2.5 cursor-ew-resize flex items-center justify-center opacity-0 group-hover/bar:opacity-100 transition-opacity z-10"
                               >
-                                {payState.due > 0 ? `₹${Math.round(payState.due)}` : `${nights}n`}
-                              </span>
+                                <span
+                                  className={`w-1 h-4 rounded-full ${
+                                    booking.is_billed || isSettled ? 'bg-white/80' : 'bg-rose-600/80'
+                                  }`}
+                                />
+                              </div>
                             )}
-                          </button>
+
+                            <div className="flex items-center gap-1 min-w-0 flex-1 pl-0.5">
+                              {isSavingThis ? (
+                                <Loader2 size={12} className="animate-spin shrink-0 opacity-80" />
+                              ) : onRescheduleBooking ? (
+                                <GripVertical
+                                  size={12}
+                                  className="shrink-0 opacity-0 group-hover/bar:opacity-50 transition-opacity -ml-1"
+                                />
+                              ) : null}
+                              <span className="truncate text-xs font-semibold leading-none">
+                                {booking.guest_name}
+                              </span>
+                            </div>
+
+                            {hasDue ? (
+                              widthPx > 82 ? (
+                                <span className="text-[10px] font-mono font-bold tabular-nums shrink-0 px-1.5 py-0.5 rounded bg-rose-600 text-white leading-none">
+                                  Due ₹{Math.round(payState.due).toLocaleString('en-IN')}
+                                </span>
+                              ) : (
+                                <span
+                                  className="w-2 h-2 rounded-full bg-rose-500 shrink-0"
+                                  title={`Due ₹${Math.round(payState.due)}`}
+                                />
+                              )
+                            ) : widthPx > 84 ? (
+                              <span className="text-[10px] font-mono tabular-nums shrink-0 pr-0.5 text-white/85 inline-flex items-center gap-0.5">
+                                <Check size={10} />
+                                {nights}n
+                              </span>
+                            ) : null}
+
+                            {/* Right resize handle (extend / shorten check-out date) */}
+                            {onRescheduleBooking && !endsAfter && (
+                              <div
+                                onPointerDown={(e) => startDrag(e, booking, rowIdx, 'resize-right')}
+                                onClick={(e) => e.stopPropagation()}
+                                title="Drag to extend or shorten check-out date"
+                                className="absolute right-0 top-0 bottom-0 w-2.5 cursor-ew-resize flex items-center justify-center opacity-0 group-hover/bar:opacity-100 transition-opacity z-10"
+                              >
+                                <span
+                                  className={`w-1 h-4 rounded-full ${
+                                    booking.is_billed || isSettled ? 'bg-white/80' : 'bg-amber-600/80'
+                                  }`}
+                                />
+                              </div>
+                            )}
+                          </div>
                         );
                       })}
+
+                      {/* Live Ghost Preview Bar while dragging/resizing */}
+                      {isDropTargetRow && dragState && previewGeom && (
+                        <div
+                          style={{ left: `${previewGeom.leftPx}px`, width: `${previewGeom.widthPx}px` }}
+                          className={`absolute top-[6px] bottom-[6px] rounded-md border-2 border-dashed z-20 pointer-events-none flex items-center justify-center px-2 shadow-md ${
+                            dragState.hasConflict
+                              ? 'bg-rose-500/20 border-rose-600 text-rose-900'
+                              : 'bg-sky-500/20 border-sky-600 text-sky-900'
+                          }`}
+                        >
+                          <span className="text-[10px] font-bold truncate">
+                            {dragState.booking.guest_name}
+                          </span>
+                          {/* Floating info pill above preview bar */}
+                          <div
+                            className={`absolute -top-7 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded-full text-[10px] font-bold whitespace-nowrap shadow-md ${
+                              dragState.hasConflict ? 'bg-rose-600 text-white' : 'bg-slate-900 text-white'
+                            }`}
+                          >
+                            {dragState.hasConflict
+                              ? dragState.conflictLabel
+                              : `Rm #${rNum} · ${shortDateLabel(dragState.previewCheckIn)} → ${shortDateLabel(dragState.previewCheckOut)} (${calculateNightsSafe(dragState.previewCheckIn, dragState.previewCheckOut)}n)`}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
@@ -464,7 +1098,7 @@ export const TapeChart: React.FC<TapeChartProps> = ({
         {/* Clean Unboxed Legend */}
         <div className="px-4 py-3 border-t border-slate-200 bg-slate-50/60 flex flex-wrap items-center gap-6 text-xs text-slate-600">
           <span className="inline-flex items-center gap-2">
-            <span className="w-3 h-3 rounded-xs bg-white border border-amber-400" aria-hidden="true" />
+            <span className="w-3 h-3 rounded-xs bg-amber-50 border border-amber-400 border-l-2 border-l-rose-500" aria-hidden="true" />
             Balance Due
           </span>
           <span className="inline-flex items-center gap-2">
@@ -475,7 +1109,14 @@ export const TapeChart: React.FC<TapeChartProps> = ({
             <span className="w-3 h-3 rounded-xs bg-slate-800" aria-hidden="true" />
             Invoiced
           </span>
-          <span className="text-slate-400 ml-auto hidden sm:inline">
+          <span className="inline-flex items-center gap-2">
+            <span className="w-3 h-3 rounded-xs bg-rose-50 border border-dashed border-rose-400" aria-hidden="true" />
+            Maintenance Block
+          </span>
+          <span className="text-slate-500 font-medium hidden sm:inline">
+            Tip: Hover any bar edge to drag &amp; resize dates, or drag center to move room
+          </span>
+          <span className="text-slate-400 ml-auto hidden lg:inline">
             Showing {windowDays} days starting {startDate}
           </span>
         </div>

@@ -623,7 +623,11 @@ apiRouter.use(async (req, res, next) => {
     const keys = Object.keys(req.body || {});
     const onlyFolio = keys.length > 0 && keys.every(k => k === 'pms_folio_ledger');
     const onlyHkStatus = keys.length > 0 && keys.every(k => k === 'pms_hk_status');
-    if (onlyFolio && isOps) return next();
+    const onlyReviewKeys = keys.length > 0 && keys.every(k =>
+      k === 'pms_review_requests' || k === 'review_google_url' || k === 'review_template'
+    );
+    const onlyMaintenance = keys.length > 0 && keys.every(k => k === 'pms_maintenance_blocks');
+    if ((onlyFolio || onlyReviewKeys || onlyMaintenance) && isOps) return next();
     if (onlyHkStatus && (isOps || user.role === 'HOUSE_KEEPING')) return next();
     if (!isMD) return res.status(403).json({ error: "Only Managing Director can change hotel settings." });
   }
@@ -771,6 +775,176 @@ apiRouter.get("/bootstrap", async (req, res) => {
   }
 });
 
+// Public PWA Logo & Manifest cache (serves the hotel's uploaded logo as the installed mobile app icon)
+let pwaBrandCache: {
+  fetchedAt: number;
+  hotelName: string;
+  logoUrl: string;
+} | null = null;
+
+function clearPwaBrandCache() {
+  pwaBrandCache = null;
+}
+
+async function getPwaBrandInfo(): Promise<{ hotelName: string; logoUrl: string }> {
+  const now = Date.now();
+  if (pwaBrandCache && now - pwaBrandCache.fetchedAt < 60_000) {
+    return { hotelName: pwaBrandCache.hotelName, logoUrl: pwaBrandCache.logoUrl };
+  }
+  try {
+    const supabase = getSupabase();
+    const { data } = await supabase
+      .from("settings")
+      .select("key, value")
+      .in("key", ["hotel_name", "logo_url"]);
+    let hotelName = "Golden Peacock";
+    let logoUrl = "";
+    (data || []).forEach((row: any) => {
+      if (row.key === "hotel_name" && row.value) hotelName = String(row.value).trim();
+      if (row.key === "logo_url" && row.value) logoUrl = String(row.value).trim();
+    });
+    pwaBrandCache = { fetchedAt: now, hotelName, logoUrl };
+    return { hotelName, logoUrl };
+  } catch {
+    return { hotelName: "Golden Peacock", logoUrl: "" };
+  }
+}
+
+function getLogoMimeFromUrl(logoUrl: string): string {
+  const m = logoUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,/i);
+  if (m) return m[1].toLowerCase();
+  if (/\.svg(\?|$)/i.test(logoUrl)) return "image/svg+xml";
+  if (/\.webp(\?|$)/i.test(logoUrl)) return "image/webp";
+  if (/\.jpe?g(\?|$)/i.test(logoUrl)) return "image/jpeg";
+  return "image/png";
+}
+
+apiRouter.get("/pwa/logo", async (_req, res) => {
+  try {
+    const { logoUrl } = await getPwaBrandInfo();
+    if (logoUrl) {
+      const dataMatch = logoUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/i);
+      if (dataMatch) {
+        const mime = dataMatch[1].toLowerCase();
+        const buf = Buffer.from(dataMatch[2], "base64");
+        res.setHeader("Content-Type", mime);
+        res.setHeader("Cache-Control", "public, max-age=300");
+        return res.send(buf);
+      }
+      if (/^https?:\/\//i.test(logoUrl)) {
+        res.setHeader("Cache-Control", "public, max-age=300");
+        return res.redirect(302, logoUrl);
+      }
+    }
+    return res.redirect(302, "/icons/icon-512.png");
+  } catch {
+    return res.redirect(302, "/icons/icon-512.png");
+  }
+});
+
+apiRouter.get("/pwa/manifest.json", async (_req, res) => {
+  const { hotelName, logoUrl } = await getPwaBrandInfo();
+  const cleanName = hotelName || "Golden Peacock";
+  const baseWords = cleanName.replace(/^HOTEL\s+/i, "").trim().split(/\s+/).filter(Boolean);
+  let shortName = baseWords.join(" ");
+  if (shortName.length > 12) {
+    if (baseWords.length >= 2 && `${baseWords[0][0]}. ${baseWords[1]}`.length <= 12) {
+      shortName = `${baseWords[0][0]}. ${baseWords[1]}`;
+    } else if (baseWords[0].length <= 12) {
+      shortName = baseWords[0];
+    } else {
+      shortName = shortName.slice(0, 12).trim();
+    }
+  }
+  if (!shortName) shortName = "Hotel PMS";
+  const versionHash = logoUrl
+    ? crypto.createHash("sha1").update(logoUrl).digest("hex").slice(0, 8)
+    : "default";
+  const logoMime = logoUrl ? getLogoMimeFromUrl(logoUrl) : "image/png";
+
+  const icons = logoUrl
+    ? [
+        {
+          src: `/api/pwa/logo?v=${versionHash}`,
+          sizes: "192x192",
+          type: logoMime,
+          purpose: "any",
+        },
+        {
+          src: `/api/pwa/logo?v=${versionHash}`,
+          sizes: "512x512",
+          type: logoMime,
+          purpose: "any",
+        },
+        {
+          src: `/api/pwa/logo?v=${versionHash}`,
+          sizes: "512x512",
+          type: logoMime,
+          purpose: "maskable",
+        },
+      ]
+    : [
+        {
+          src: "/icons/icon-192.png",
+          sizes: "192x192",
+          type: "image/png",
+          purpose: "any",
+        },
+        {
+          src: "/icons/icon-512.png",
+          sizes: "512x512",
+          type: "image/png",
+          purpose: "any",
+        },
+        {
+          src: "/icons/icon-maskable-192.png",
+          sizes: "192x192",
+          type: "image/png",
+          purpose: "maskable",
+        },
+        {
+          src: "/icons/icon-maskable-512.png",
+          sizes: "512x512",
+          type: "image/png",
+          purpose: "maskable",
+        },
+      ];
+
+  res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
+  res.setHeader("Cache-Control", "public, max-age=120");
+  return res.json({
+    id: "/",
+    name: cleanName,
+    short_name: shortName,
+    description: `${cleanName} Property Management System — Front desk operations, room rack, tape chart, guest directory, and GST billing.`,
+    start_url: "/",
+    scope: "/",
+    display: "standalone",
+    orientation: "any",
+    background_color: "#f4f5f7",
+    theme_color: "#121821",
+    categories: ["business", "productivity"],
+    prefer_related_applications: false,
+    icons,
+    screenshots: [
+      {
+        src: "/screenshots/desktop-dashboard.png",
+        sizes: "1280x720",
+        type: "image/png",
+        form_factor: "wide",
+        label: `${cleanName} PMS Front Desk Overview on Desktop`,
+      },
+      {
+        src: "/screenshots/mobile-dashboard.png",
+        sizes: "390x844",
+        type: "image/png",
+        form_factor: "narrow",
+        label: `${cleanName} PMS Front Desk Overview on Mobile`,
+      },
+    ],
+  });
+});
+
 // Health check with connectivity test
 apiRouter.get("/health", async (req, res) => {
   console.log("Health check requested");
@@ -876,6 +1050,7 @@ apiRouter.post("/settings", async (req, res) => {
     
     if (error) throw error;
 
+    clearPwaBrandCache();
     broadcast({ type: 'SETTINGS_UPDATED' });
     res.json({ success: true });
   } catch (error: any) {
@@ -1506,6 +1681,7 @@ apiRouter.post("/bookings", async (req, res) => {
     adults,
     children,
     custom_prices,
+    room_guests,
     advance_payment,
     guest_gst,
     guest_address,
@@ -1528,19 +1704,27 @@ apiRouter.post("/bookings", async (req, res) => {
     if (roomsError) throw roomsError;
 
     const cleanAdvance = Number(advance_payment) || 0;
+    const normalizedDeparture = formatTime12HourServer(departure_time, '09:30 AM');
+    let totalBatchAdults = 0;
+    let totalBatchChildren = 0;
     const bookingsToInsert = room_ids.map((id, idx) => {
       const room = (rooms || []).find((r: any) => r.id === id);
       const price = (custom_prices && custom_prices[id] !== undefined && custom_prices[id] !== '')
         ? Number(custom_prices[id])
         : (room ? Number(room.price) : 0);
       const roomNum = room ? room.room_number : 'N/A';
+      const perRoomGuest = room_guests && (room_guests[id] || room_guests[String(id)]);
+      const roomAdults = Math.max(1, Number(perRoomGuest?.adults ?? adults) || 1);
+      const roomChildren = Math.max(0, Number(perRoomGuest?.children ?? children) || 0);
+      totalBatchAdults += roomAdults;
+      totalBatchChildren += roomChildren;
       
       return {
         booking_id,
         room_id: id,
         check_in,
         check_out,
-        departure_time,
+        departure_time: normalizedDeparture,
         guest_name: String(guest_name || '').trim(),
         guest_email: String(guest_email || '').trim(),
         guest_phone: String(guest_phone || '').trim(),
@@ -1548,8 +1732,8 @@ apiRouter.post("/bookings", async (req, res) => {
         status: 'confirmed',
         check_in_time: '10:30 AM',
         check_out_time: '09:30 AM',
-        adults: Number(adults) || 1,
-        children: Number(children) || 0,
+        adults: roomAdults,
+        children: roomChildren,
         room_number: roomNum,
         room_price: price,
         dsda_charge: 0,
@@ -1595,7 +1779,7 @@ apiRouter.post("/bookings", async (req, res) => {
     
     broadcast({ type: 'BOOKING_UPDATED' });
 
-    // Prepare WhatsApp booking bill (strictly showing Room Type only, NO room numbers)
+    // Prepare WhatsApp booking bill (strictly showing Room Type + Floor only, NO room numbers)
     const billRooms = room_ids.map((id: any) => {
       const room = (rooms || []).find((r: any) => r.id === id);
       const price = (custom_prices && custom_prices[id] !== undefined && custom_prices[id] !== '')
@@ -1603,6 +1787,7 @@ apiRouter.post("/bookings", async (req, res) => {
         : (room ? Number(room.price) : 0);
       return {
         type: room?.type || 'Room',
+        room_number: room?.room_number || '',
         price,
       };
     });
@@ -1614,10 +1799,10 @@ apiRouter.post("/bookings", async (req, res) => {
       guestPhone: String(guest_phone || '').trim(),
       checkIn: check_in,
       checkOut: check_out,
-      departureTime: departure_time || '09:30 AM',
+      departureTime: normalizedDeparture,
       plan: plan || 'Only Room',
-      adults: Number(adults) || 1,
-      children: Number(children) || 0,
+      adults: totalBatchAdults || Number(adults) || 1,
+      children: totalBatchChildren,
       advancePayment: cleanAdvance,
       rooms: billRooms,
     });
@@ -1717,6 +1902,106 @@ apiRouter.patch("/bookings/group/:bookingId/cancel", async (req, res) => {
   } catch (error: any) {
     console.error(`Error cancelling group booking ${bookingId}:`, error);
     res.status(500).json({ error: error.message || "Failed to cancel entire booking" });
+  }
+});
+
+// Reschedule or move a single room booking from the interactive Tape Chart
+apiRouter.patch("/bookings/:id/schedule", async (req, res) => {
+  const rowId = Number(req.params.id);
+  if (!Number.isFinite(rowId) || rowId <= 0) {
+    return res.status(400).json({ error: "Invalid booking id." });
+  }
+  const { check_in, check_out, room_id } = req.body || {};
+
+  try {
+    const supabase = getSupabase();
+    const { data: current, error: fetchErr } = await supabase
+      .from("bookings")
+      .select("id, booking_id, room_id, room_number, check_in, check_out, guest_name, status, rooms (type)")
+      .eq("id", rowId)
+      .maybeSingle();
+
+    if (fetchErr) throw fetchErr;
+    if (!current) return res.status(404).json({ error: "Booking not found." });
+    if (current.status !== "confirmed") {
+      return res.status(400).json({ error: "Only confirmed bookings can be changed on the Tape Chart." });
+    }
+
+    const effectiveIn = check_in ? String(check_in).split("T")[0] : String(current.check_in).split("T")[0];
+    const effectiveOut = check_out ? String(check_out).split("T")[0] : String(current.check_out).split("T")[0];
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveIn) || !/^\d{4}-\d{2}-\d{2}$/.test(effectiveOut)) {
+      return res.status(400).json({ error: "Invalid date format." });
+    }
+    if (effectiveOut <= effectiveIn) {
+      return res.status(400).json({ error: "Check-out must be at least 1 night after check-in." });
+    }
+
+    let targetRoomId = current.room_id;
+    let targetRoomNumber = current.room_number;
+    const joinedRoom: any = (current as any).rooms;
+    let targetRoomType = Array.isArray(joinedRoom) ? joinedRoom[0]?.type : joinedRoom?.type;
+
+    if (room_id !== undefined && Number(room_id) !== Number(current.room_id)) {
+      const { data: rm, error: rmErr } = await supabase
+        .from("rooms")
+        .select("id, room_number, type")
+        .eq("id", Number(room_id))
+        .maybeSingle();
+      if (rmErr) throw rmErr;
+      if (!rm) return res.status(404).json({ error: "Target room not found." });
+      targetRoomId = rm.id;
+      targetRoomNumber = rm.room_number;
+      targetRoomType = rm.type;
+    }
+
+    // Check date conflict on target room excluding this booking row
+    const { data: conflicts, error: ovErr } = await supabase
+      .from("bookings")
+      .select("id, guest_name, check_in, check_out, room_number")
+      .eq("room_id", targetRoomId)
+      .eq("status", "confirmed")
+      .neq("id", rowId)
+      .lt("check_in", effectiveOut)
+      .gt("check_out", effectiveIn);
+
+    if (ovErr) throw ovErr;
+    if (conflicts && conflicts.length > 0) {
+      const c = conflicts[0];
+      return res.status(409).json({
+        error: `Room #${targetRoomNumber} is already booked by ${c.guest_name} (${c.check_in} to ${c.check_out}).`,
+      });
+    }
+
+    const updatePayload: Record<string, any> = {
+      check_in: effectiveIn,
+      check_out: effectiveOut,
+      room_id: targetRoomId,
+      room_number: targetRoomNumber,
+    };
+
+    const { error: updErr } = await supabase
+      .from("bookings")
+      .update(updatePayload)
+      .eq("id", rowId);
+
+    if (updErr) throw updErr;
+
+    broadcast({ type: "BOOKING_UPDATED" });
+    return res.json({
+      success: true,
+      booking: {
+        id: rowId,
+        room_id: targetRoomId,
+        room_number: targetRoomNumber,
+        room_type: targetRoomType,
+        check_in: effectiveIn,
+        check_out: effectiveOut,
+      },
+    });
+  } catch (error: any) {
+    const errInfo = handleFirestoreError(error, OperationType.UPDATE, `bookings/${rowId}/schedule`);
+    return res.status(500).json({ error: JSON.stringify(errInfo) });
   }
 });
 
@@ -2915,6 +3200,39 @@ function formatWhatsAppApiError(err: any): string {
   return errorMsg;
 }
 
+function formatTime12HourServer(raw?: string | null, fallback = "09:30 AM"): string {
+  const cleaned = String(raw || "").trim();
+  if (!cleaned) return fallback;
+  const ampmMatch = cleaned.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)$/i);
+  if (ampmMatch) {
+    const h = Math.min(12, Math.max(1, parseInt(ampmMatch[1], 10)));
+    return `${String(h).padStart(2, "0")}:${ampmMatch[2]} ${ampmMatch[3].toUpperCase()}`;
+  }
+  const h24Match = cleaned.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (h24Match) {
+    const h24 = parseInt(h24Match[1], 10);
+    if (h24 >= 0 && h24 <= 23) {
+      const period = h24 >= 12 ? "PM" : "AM";
+      const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+      return `${String(h12).padStart(2, "0")}:${h24Match[2]} ${period}`;
+    }
+  }
+  return cleaned || fallback;
+}
+
+function getFloorLabelServer(roomNumber?: string | number | null): string {
+  const match = String(roomNumber ?? '').match(/\d+/);
+  if (!match) return '';
+  const num = parseInt(match[0], 10);
+  if (isNaN(num) || num < 100) return '';
+  const hundred = Math.floor(num / 100);
+  if (hundred === 1) return 'Ground Floor';
+  if (hundred === 2) return '1st Floor';
+  if (hundred === 3) return '2nd Floor';
+  if (hundred === 4) return '3rd Floor';
+  return `${hundred - 1}th Floor`;
+}
+
 async function buildReservationBillWhatsAppText(params: {
   bookingId: string;
   guestName: string;
@@ -2926,7 +3244,7 @@ async function buildReservationBillWhatsAppText(params: {
   adults: number;
   children: number;
   advancePayment: number;
-  rooms: { type: string; price: number }[];
+  rooms: { type: string; price: number; room_number?: string }[];
 }): Promise<string> {
   let hotelName = "Hotel Golden Peacock";
   let hotelAddress = "";
@@ -2954,12 +3272,13 @@ async function buildReservationBillWhatsAppText(params: {
   const advance = Number(params.advancePayment) || 0;
   const balance = Math.max(0, subtotal - advance);
 
-  // Room numbers are intentionally omitted — only room type is shown in confirmation/bill
+  // Room numbers are intentionally omitted — only room type & floor are shown in confirmation/bill
   const roomLines = params.rooms
     .map((r, idx) => {
       const rate = Math.round(Number(r.price) || 0);
       const lineTotal = Math.round(rate * nights);
-      return `${idx + 1}. ${r.type} — Rs. ${rate}/night x ${nights}N = *Rs. ${lineTotal}*`;
+      const floor = getFloorLabelServer(r.room_number);
+      return `${idx + 1}. ${r.type}${floor ? ` (${floor})` : ''} — Rs. ${rate}/night x ${nights}N = *Rs. ${lineTotal}*`;
     })
     .join("\n");
 
@@ -2970,7 +3289,7 @@ async function buildReservationBillWhatsAppText(params: {
   if (hotelPhone) lines.push(`Contact: ${hotelPhone}`);
   lines.push(
     ``,
-    `✅ *Booking Confirmation & Bill*`,
+    `✅ *Booking Confirmation*`,
     `Booking ID: *${params.bookingId}*`,
     `━━━━━━━━━━━━━━━━━━`,
     `👤 Guest: *${params.guestName || 'Guest'}*`,
@@ -2978,7 +3297,7 @@ async function buildReservationBillWhatsAppText(params: {
     `👥 Guests: ${params.adults} Adult${params.adults > 1 ? 's' : ''}${params.children > 0 ? `, ${params.children} Child${params.children > 1 ? 'ren' : ''}` : ''}`,
     ``,
     `📅 Check-in: *${formatToDDMMYYYY(params.checkIn)}* (10:30 AM)`,
-    `📅 Check-out: *${formatToDDMMYYYY(params.checkOut)}* (${params.departureTime || '09:30 AM'})`,
+    `📅 Check-out: *${formatToDDMMYYYY(params.checkOut)}* (${formatTime12HourServer(params.departureTime, '09:30 AM')})`,
     `🌙 Stay: ${nights} Night${nights > 1 ? 's' : ''}`,
     `🍽️ Plan: ${params.plan || 'Only Room'}`,
     ``,
@@ -2988,12 +3307,35 @@ async function buildReservationBillWhatsAppText(params: {
     `Total Amount: *Rs. ${Math.round(subtotal)}*`,
   );
   if (advance > 0) {
-    lines.push(`Advance Paid: Rs. ${Math.round(advance)}`);
-    lines.push(`Balance Due: *Rs. ${Math.round(balance)}*`);
+    const todayStr = new Date().toISOString().split('T')[0];
+    const ciStr = String(params.checkIn || '').split('T')[0];
+    const isCheckInDay = ciStr && todayStr >= ciStr;
+    lines.push(
+      isCheckInDay
+        ? balance <= 0
+          ? `Check-In Full Payment: Rs. ${Math.round(advance)}`
+          : `Check-In Payment: Rs. ${Math.round(advance)}`
+        : `Advance Paid: Rs. ${Math.round(advance)}`
+    );
+    if (balance > 0) {
+      lines.push(`Balance Due: *Rs. ${Math.round(balance)}*`);
+    } else if (isCheckInDay) {
+      lines.push(`Status: *CHECK-IN FULL PAYMENT (SETTLED)*`);
+    }
   }
   lines.push(
     ``,
-    `Thank you for choosing ${hotelName}! We look forward to hosting you.`
+    `Thank you for choosing ${hotelName}! We look forward to hosting you.`,
+    ``,
+    `*GOLDEN PEACOCK — RULES & REGULATIONS*`,
+    `01. হোটেলে চেকিং এর সময় সবার পরিচয়পত্র দিতে হবে।\n    Everyone must submit their original Identity Proof when checking into the hotel. (Hard Copy)`,
+    `02. হোটেলে কোনো পোষ্য প্রাণী রাখার অনুমতি নেই।\n    No Pets are allowed in the hotel.`,
+    `03. বাহিরের কোনো খাবার নিয়ে ভিতরে প্রবেশ নিষেধ।\n    Outside food is not allowed in the hotel.`,
+    `04. কোনো ক্ষেত্রে অগ্রিম বুকিং এর টাকা ফেরৎ যোগ্য নহে।\n    No Cancellation & no refund against your confirmed booking.`,
+    `05. 10:30 এর আগে চেকিং করিতে চাইলে অতিরিক্ত চার্জ দিতে হবে।\n    If you want to check in before 10:30 AM, you will have to pay an additional charge.`,
+    `06. হোটেলে একক ব্যক্তির প্রবেশ নিষেধ।\n    Single person is not allowed in the hotel.`,
+    `07. মেইন গেট খোলার সময়: ভোর ৫:৩০টা • মেইন গেট বন্ধের সময়: রাত ১০:৩০টা\n    Main Gate Open Time : 5:30 a.m. • Main Gate Closed Time : 10:30 p.m.`,
+    `08. হোটেলে চেক-ইনের সময় সম্পূর্ণ পেমেন্ট করতে হবে।\n    The amount due should be paid at the time of hotel check-in.`
   );
   return lines.join("\n");
 }
@@ -3430,6 +3772,7 @@ apiRouter.post("/whatsapp/send-booking-bill", async (req, res) => {
       })(),
       rooms: data.map((row: any) => ({
         type: row.rooms?.type || row.room_type || 'Room',
+        room_number: row.room_number || row.rooms?.room_number || '',
         price: Number(row.room_price) || Number(row.rooms?.price) || 0,
       })),
     });

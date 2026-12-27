@@ -71,6 +71,35 @@ export function getGroupAdvancePayment(groupBookings: { advance_payment?: number
   return positive.reduce((sum, v) => sum + v, 0);
 }
 
+/**
+ * Derive human-readable floor label from a room number (e.g. 101 -> Ground Floor, 203 -> 1st Floor, 305 -> 2nd Floor).
+ */
+export function getFloorLabelFromRoomNumber(roomNumber?: string | number | null): string {
+  const raw = String(roomNumber ?? '').trim();
+  if (!raw) return '';
+  const match = raw.match(/\d+/);
+  if (!match) return '';
+  const num = parseInt(match[0], 10);
+  if (isNaN(num) || num < 100) return '';
+  const hundred = Math.floor(num / 100);
+  if (hundred === 1) return 'Ground Floor';
+  if (hundred === 2) return '1st Floor';
+  if (hundred === 3) return '2nd Floor';
+  if (hundred === 4) return '3rd Floor';
+  return `${hundred - 1}th Floor`;
+}
+
+/**
+ * Check whether a payment date (YYYY-MM-DD) is on or after check-in date.
+ * Payments on/after check-in date are Check-In Payments (NOT Advance).
+ */
+export function isPaymentOnOrAfterCheckIn(paymentDate?: string | null, checkInDate?: string | null): boolean {
+  const p = String(paymentDate || '').split('T')[0];
+  const ci = String(checkInDate || '').split('T')[0];
+  if (!p || !ci) return false;
+  return p >= ci;
+}
+
 export function computeGroupFolioSummary(
   groupBookings: PmsBooking[],
   folio?: StayFolio,
@@ -89,15 +118,42 @@ export function computeGroupFolioSummary(
     }
   });
 
+  const lead = groupBookings[0];
+  const checkInDate = String(lead?.check_in || '').split('T')[0];
+  const createdDate = String((lead as any)?.created_at || '').split('T')[0];
+
   const extra = computeExtraChargesTotals(folio?.charges || [], billType);
   const initialAdvance = getGroupAdvancePayment(groupBookings);
-  const ledgerPaid = (folio?.payments || []).reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+  const payments = folio?.payments || [];
+
+  let preCheckInLedgerPaid = 0;
+  let checkInLedgerPaid = 0;
+  payments.forEach((p) => {
+    const amt = Number(p.amount) || 0;
+    if (isPaymentOnOrAfterCheckIn(p.date, checkInDate)) {
+      checkInLedgerPaid += amt;
+    } else {
+      preCheckInLedgerPaid += amt;
+    }
+  });
+
+  const isInitialPaymentAtCheckIn =
+    initialAdvance > 0 &&
+    Boolean(createdDate) &&
+    Boolean(checkInDate) &&
+    createdDate >= checkInDate;
+
+  const advancePaid = (isInitialPaymentAtCheckIn ? 0 : initialAdvance) + preCheckInLedgerPaid;
+  const checkInPaid = (isInitialPaymentAtCheckIn ? initialAdvance : 0) + checkInLedgerPaid;
+  const ledgerPaid = preCheckInLedgerPaid + checkInLedgerPaid;
   const totalPaid = initialAdvance + ledgerPaid;
 
   const grossBeforeRound = roomSubtotal + roomGst + extra.subtotal + extra.gst;
   const grandTotal = Math.round(grossBeforeRound);
   const roundOff = grandTotal - grossBeforeRound;
   const balanceDue = Math.max(0, grandTotal - totalPaid);
+  const isSettled = grandTotal > 0 && balanceDue <= 0;
+  const isCheckInFullPayment = isSettled && checkInPaid > 0;
 
   return {
     roomSubtotal,
@@ -109,6 +165,11 @@ export function computeGroupFolioSummary(
     grandTotal,
     initialAdvance,
     ledgerPaid,
+    advancePaid,
+    checkInPaid,
+    isInitialPaymentAtCheckIn,
+    isSettled,
+    isCheckInFullPayment,
     totalPaid,
     balanceDue,
   };

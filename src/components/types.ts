@@ -6,11 +6,13 @@ export type ActiveView =
   | 'availability'
   | 'bookings'
   | 'profiles'
+  | 'ask_review'
   | 'settings'
   | 'inventory'
   | 'billing'
   | 'package_bill'
   | 'all_bills'
+  | 'payment_ledgers'
   | 'expenses'
   | 'ai_chatbot';
 
@@ -119,6 +121,16 @@ export interface StayFolio {
 
 export type FolioLedgerMap = Record<string, StayFolio>;
 
+export interface RoomMaintenanceBlock {
+  id: string;
+  room_id: number;
+  room_number: string;
+  start_date: string; // YYYY-MM-DD (inclusive)
+  end_date: string; // YYYY-MM-DD (exclusive)
+  reason: string;
+  created_at: string;
+}
+
 export type StaffRole =
   | 'MANAGING_DIRECTOR'
   | 'FRONT_OFFICE_MANAGER'
@@ -190,10 +202,12 @@ export const ROLE_ALLOWED_VIEWS: Record<StaffRole, ActiveView[]> = {
     'bookings',
     'ai_chatbot',
     'profiles',
+    'ask_review',
     'inventory',
     'billing',
     'package_bill',
     'all_bills',
+    'payment_ledgers',
     'expenses',
     'settings',
   ],
@@ -206,10 +220,12 @@ export const ROLE_ALLOWED_VIEWS: Record<StaffRole, ActiveView[]> = {
     'bookings',
     'ai_chatbot',
     'profiles',
+    'ask_review',
     'inventory',
     'billing',
     'package_bill',
     'all_bills',
+    'payment_ledgers',
     'expenses',
     'settings',
   ],

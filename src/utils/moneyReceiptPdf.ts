@@ -6,6 +6,7 @@ import {
   computeGroupFolioSummary,
   getGstSlabRate,
   isInterStateGst,
+  isPaymentOnOrAfterCheckIn,
 } from './gst';
 
 export interface MoneyReceiptHotelSettings {
@@ -533,14 +534,24 @@ export async function generateMoneyReceiptPDF({
   const payItems: Array<{ label: string; detail: string; amount: string }> = [];
   if (summary.initialAdvance > 0) {
     payItems.push({
-      label: 'Booking Advance',
-      detail: 'Paid at reservation',
+      label: summary.isInitialPaymentAtCheckIn
+        ? summary.isCheckInFullPayment
+          ? 'Check-In Full Payment'
+          : 'Check-In Payment'
+        : 'Booking Advance',
+      detail: summary.isInitialPaymentAtCheckIn ? 'Paid at check-in' : 'Paid before check-in',
       amount: fmtRs(summary.initialAdvance, 2),
     });
   }
   ledgerPayments.forEach((p) => {
+    const isCheckIn = isPaymentOnOrAfterCheckIn(p.date, leadBooking.check_in);
+    const kindTag = isCheckIn
+      ? summary.balanceDue <= 0
+        ? 'Check-In Full Payment'
+        : 'Check-In Payment'
+      : 'Advance';
     payItems.push({
-      label: `${p.method}${p.reference ? ` (${p.reference})` : ''}`,
+      label: `${kindTag} · ${p.method}${p.reference ? ` (${p.reference})` : ''}`,
       detail: formatDate(p.date),
       amount: fmtRs(p.amount, 2),
     });
@@ -656,17 +667,19 @@ export async function generateMoneyReceiptPDF({
     color: [15, 23, 42],
   });
 
-  if (summary.initialAdvance > 0) {
+  if (summary.advancePaid > 0) {
     summaryRows.push({
-      label: 'Less: Booking Advance',
-      value: `- ${fmtRs(summary.initialAdvance, 2)}`,
+      label: 'Less: Advance Paid',
+      value: `- ${fmtRs(summary.advancePaid, 2)}`,
       color: [4, 120, 87],
     });
   }
-  if (summary.ledgerPaid > 0) {
+  if (summary.checkInPaid > 0) {
     summaryRows.push({
-      label: 'Less: Folio Payments',
-      value: `- ${fmtRs(summary.ledgerPaid, 2)}`,
+      label: summary.isCheckInFullPayment
+        ? 'Less: Check-In Full Payment'
+        : 'Less: Check-In Payment',
+      value: `- ${fmtRs(summary.checkInPaid, 2)}`,
       color: [4, 120, 87],
     });
   }
@@ -1063,7 +1076,7 @@ export async function generateMoneyReceiptPDF({
   doc.text('Time: ______________', pageW / 2 - 4, slipY + slipHeight - 3.2);
   doc.text('Guest Sign: ______________________', pageW - margin - 3.5, slipY + slipHeight - 3.2, { align: 'right' });
 
-  // Download PDF
+  // Download PDF (Money Receipt does NOT include Hotel Policies)
   const safeGuest = (leadBooking.guest_name || 'Guest').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
   doc.save(`Money_Receipt_${safeGuest}_${receiptNo}.pdf`);
 }

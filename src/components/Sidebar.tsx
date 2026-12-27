@@ -18,6 +18,8 @@ import {
   LayoutGrid,
   Wallet,
   Package,
+  Landmark,
+  Star,
 } from 'lucide-react';
 import { ActiveView, ROLE_ALLOWED_VIEWS, StaffUser } from './types';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -77,6 +79,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: 'Property',
       items: [
         { id: 'profiles', label: 'Guest Directory', icon: Users },
+        { id: 'ask_review', label: 'Ask For Review', icon: Star },
         { id: 'inventory', label: 'Room Inventory', icon: BedDouble },
       ],
     },
@@ -87,6 +90,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         { id: 'billing', label: 'Billing Desk', icon: ReceiptText },
         { id: 'package_bill', label: 'Package Bill', icon: Package },
         { id: 'all_bills', label: 'Invoices & Reports', icon: FileSpreadsheet },
+        { id: 'payment_ledgers', label: 'Payment Ledgers', icon: Landmark },
         { id: 'settings', label: 'Settings', icon: Settings },
       ],
     },
