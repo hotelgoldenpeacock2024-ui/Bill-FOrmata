@@ -2118,6 +2118,64 @@ apiRouter.patch("/bookings/group/:bookingId", async (req, res) => {
       }
     }
 
+    // Handle newly added rooms to this booking group (added_rooms: [{ roomId, price }])
+    const addedRooms = req.body.added_rooms;
+    if (addedRooms && Array.isArray(addedRooms) && addedRooms.length > 0) {
+      const effectiveIn = nextCheckIn || String(groupRows[0].check_in).split('T')[0];
+      const effectiveOut = nextCheckOut || String(groupRows[0].check_out).split('T')[0];
+      const leadRow = groupRows[0];
+
+      for (const item of addedRooms) {
+        const roomId = Number(item.roomId);
+        const price = Number(item.price);
+        if (!Number.isFinite(roomId) || roomId <= 0) continue;
+
+        // Fetch room
+        const { data: rm, error: rmErr } = await supabase
+          .from("rooms")
+          .select("id, room_number, price")
+          .eq("id", roomId)
+          .maybeSingle();
+        if (rmErr || !rm) continue;
+
+        // Check availability on target room
+        const { data: conflicts } = await supabase
+          .from("bookings")
+          .select("id")
+          .eq("room_id", roomId)
+          .eq("status", "confirmed")
+          .lt("check_in", effectiveOut)
+          .gt("check_out", effectiveIn);
+
+        if (conflicts && conflicts.length > 0) {
+          return res.status(409).json({
+            error: `Room #${rm.room_number} is already booked for these dates and cannot be added.`,
+          });
+        }
+
+        await supabase.from("bookings").insert([{
+          booking_id: bookingId,
+          room_id: rm.id,
+          room_number: rm.room_number,
+          room_price: Number.isFinite(price) && price >= 0 ? price : (Number(rm.price) || 0),
+          check_in: effectiveIn,
+          check_out: effectiveOut,
+          departure_time: leadRow.departure_time || '09:30 AM',
+          guest_name: leadRow.guest_name || String(guest_name || '').trim(),
+          guest_email: leadRow.guest_email || String(guest_email || '').trim(),
+          guest_phone: leadRow.guest_phone || String(guest_phone || '').trim(),
+          plan: leadRow.plan || 'Only Room',
+          status: 'confirmed',
+          check_in_time: '10:30 AM',
+          check_out_time: '09:30 AM',
+          adults: 2,
+          children: 0,
+          dsda_charge: 0,
+          advance_payment: 0,
+        }]);
+      }
+    }
+
     // Persist per-room (or group-level) AC / Geyser overrides
     const hasPerRoomAmenities = amenities && typeof amenities === 'object' && Object.keys(amenities).length > 0;
     const hasGroupAmenities = ac_type !== undefined || geyser_type !== undefined;
