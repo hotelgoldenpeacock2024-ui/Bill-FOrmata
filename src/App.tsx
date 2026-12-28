@@ -2694,6 +2694,7 @@ export default function App() {
   };
 
   const [editRoomAssignments, setEditRoomAssignments] = useState<Record<number, number>>({});
+  const [editAddedRooms, setEditAddedRooms] = useState<{ roomId: number; price: number }[]>([]);
 
   const handleEditBooking = (booking: Booking) => {
     setEditingBooking(booking);
@@ -2723,6 +2724,7 @@ export default function App() {
     });
     setEditRoomAmenities(initialAmenities);
     setEditRoomAssignments(initialAssignments);
+    setEditAddedRooms([]);
   };
 
   const handleUpdateBooking = async (e: React.FormEvent) => {
@@ -2752,6 +2754,7 @@ export default function App() {
           check_out: editCheckOut,
           amenities: editRoomAmenities,
           room_assignments: editRoomAssignments,
+          added_rooms: editAddedRooms,
         })
       });
       const data = await res.json();
@@ -9990,7 +9993,7 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                             >
                               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                                 <span className="text-xs font-bold text-slate-900">
-                                  Original: #{r.room_number} · {r.room_type}
+                                  Room #{r.room_number} · {r.room_type}
                                 </span>
                                 <div className="flex items-center gap-1.5">
                                   <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
@@ -10063,6 +10066,76 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                             </div>
                           );
                         })}
+
+                        {/* Add Another Room Section */}
+                        <div className="pt-3 border-t border-slate-200 space-y-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                              Add Additional Room
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const unassigned = rooms.find(
+                                  rm => !activeRows.some((ar: any) => Number(ar.room_id) === rm.id) &&
+                                        !editAddedRooms.some(ar => ar.roomId === rm.id)
+                                );
+                                const defaultRmId = unassigned ? unassigned.id : (rooms[0]?.id || 1);
+                                const defaultRmPrice = rooms.find(rm => rm.id === defaultRmId)?.price || 1500;
+                                setEditAddedRooms(prev => [...prev, { roomId: defaultRmId, price: Number(defaultRmPrice) }]);
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-primary text-white text-[11px] font-bold hover:bg-primary-hover inline-flex items-center gap-1"
+                            >
+                              <Plus size={13} /> Add Room
+                            </button>
+                          </div>
+
+                          {editAddedRooms.map((addEntry, addIdx) => (
+                            <div key={addIdx} className="rounded-xl border border-primary/30 bg-primary/5 p-3 space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <select
+                                  value={addEntry.roomId}
+                                  onChange={(e) => {
+                                    const nextId = Number(e.target.value);
+                                    const matchPrice = rooms.find(rm => rm.id === nextId)?.price || 1500;
+                                    setEditAddedRooms(prev =>
+                                      prev.map((item, idx) => (idx === addIdx ? { ...item, roomId: nextId, price: Number(matchPrice) } : item))
+                                    );
+                                  }}
+                                  className="flex-1 h-9 px-2 rounded-lg bg-white border border-slate-300 text-xs font-semibold text-slate-900 outline-none"
+                                >
+                                  {rooms.map(rm => (
+                                    <option key={rm.id} value={rm.id}>
+                                      Room #{rm.room_number} ({rm.type} - ₹{rm.price}/n)
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditAddedRooms(prev => prev.filter((_, idx) => idx !== addIdx))}
+                                  className="h-9 w-9 rounded-lg bg-white text-rose-600 border border-slate-200 hover:bg-rose-50 flex items-center justify-center shrink-0"
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <label className="text-[11px] font-bold text-slate-600 shrink-0">Nightly Rate (₹):</label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  value={addEntry.price}
+                                  onChange={(e) => {
+                                    const p = Math.max(0, parseFloat(e.target.value) || 0);
+                                    setEditAddedRooms(prev =>
+                                      prev.map((item, idx) => (idx === addIdx ? { ...item, price: p } : item))
+                                    );
+                                  }}
+                                  className="w-full h-9 px-3 rounded-lg bg-white border border-slate-300 text-xs font-bold font-mono text-slate-900 outline-none"
+                                />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
                       </div>
                     </div>
                   );
