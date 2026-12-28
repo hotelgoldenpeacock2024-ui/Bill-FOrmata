@@ -30,6 +30,7 @@ export interface LedgerBookingEntry {
   timeLabel: string;
   rooms: LedgerRoomDetail[];
   roomNumbersText: string;
+  roomTypesWithAmenitiesText: string;
   totalAmount: number;
   paidAmount: number;
   balanceDue: number;
@@ -122,6 +123,10 @@ export function buildCheckInOutLedger(
     const totalAdults = sortedRooms.reduce((s, b) => s + (Number(b.adults) || 0), 0);
     const totalChildren = sortedRooms.reduce((s, b) => s + (Number(b.children) || 0), 0);
 
+    const roomTypesWithAmenitiesText = roomDetails
+      .map((rd) => `${rd.acType}, ${rd.geyserType}`)
+      .join('; ');
+
     entries.push({
       key,
       bookingId: lead.booking_id || String(lead.id),
@@ -140,6 +145,7 @@ export function buildCheckInOutLedger(
           : lead.departure_time || lead.check_out_time || '09:30 AM',
       rooms: roomDetails,
       roomNumbersText: roomDetails.map((r) => r.roomNumber).join(', '),
+      roomTypesWithAmenitiesText,
       totalAmount: summary.grandTotal,
       paidAmount: summary.totalPaid,
       balanceDue: summary.balanceDue,
@@ -196,6 +202,24 @@ function paginateRows(entries: LedgerBookingEntry[]): LedgerBookingEntry[][] {
   return pages;
 }
 
+// Column widths layout summing to 1526px:
+// 1. #: 64px
+// 2. Room No.: 170px
+// 3. Guest Name: 310px
+// 4. Room Types & Amenities: 372px  <-- NEW COLUMN IN THE MIDDLE
+// 5. Mobile No.: 210px
+// 6. Dates: 210px
+// 7. Due: 190px
+const COLS = [
+  { key: 'idx', label: '#', x: MARGIN, w: 64, align: 'center' as const },
+  { key: 'rooms', label: 'ROOM NO.', x: MARGIN + 64, w: 170, align: 'left' as const },
+  { key: 'guest', label: 'GUEST NAME', x: MARGIN + 234, w: 310, align: 'left' as const },
+  { key: 'types', label: 'ROOM TYPE & AMENITIES', x: MARGIN + 544, w: 372, align: 'left' as const },
+  { key: 'phone', label: 'MOBILE NO.', x: MARGIN + 916, w: 210, align: 'center' as const },
+  { key: 'dates', label: 'BOOKING DATES', x: MARGIN + 1126, w: 210, align: 'center' as const },
+  { key: 'due', label: 'DUE AMOUNT', x: MARGIN + 1336, w: 190, align: 'right' as const },
+];
+
 function renderLedgerPageCanvas(
   ledger: DailyLedgerData,
   pageEntries: LedgerBookingEntry[],
@@ -227,7 +251,7 @@ function renderLedgerPageCanvas(
   ctx.fillStyle = accent.primary;
   ctx.fillRect(28, 28, A4_W - 56, 10);
 
-  // Compact Header (single neat row)
+  // Compact Header
   let y = 72;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
@@ -282,28 +306,18 @@ function renderLedgerPageCanvas(
 
   y += 74;
 
-  // Column definitions (total = 1526px)
-  const cols = [
-    { key: 'idx', label: '#', x: MARGIN, w: 64, align: 'center' as const },
-    { key: 'rooms', label: 'ROOM NO.', x: MARGIN + 64, w: 230, align: 'left' as const },
-    { key: 'guest', label: 'GUEST NAME', x: MARGIN + 294, w: 362, align: 'left' as const },
-    { key: 'phone', label: 'MOBILE NO.', x: MARGIN + 656, w: 276, align: 'center' as const },
-    { key: 'dates', label: 'BOOKING DATES', x: MARGIN + 932, w: 344, align: 'center' as const },
-    { key: 'due', label: 'DUE AMOUNT', x: MARGIN + 1276, w: 250, align: 'right' as const },
-  ];
-
   // Table Header
   const headH = 56;
   ctx.fillStyle = accent.primary;
   ctx.fillRect(MARGIN, y, CONTENT_W, headH);
 
   ctx.fillStyle = '#ffffff';
-  ctx.font = `800 21px ${FONT_FAMILY}`;
+  ctx.font = `800 19px ${FONT_FAMILY}`;
   ctx.textBaseline = 'middle';
-  cols.forEach((col) => {
+  COLS.forEach((col) => {
     ctx.textAlign = col.align;
     const tx =
-      col.align === 'center' ? col.x + col.w / 2 : col.align === 'right' ? col.x + col.w - 18 : col.x + 18;
+      col.align === 'center' ? col.x + col.w / 2 : col.align === 'right' ? col.x + col.w - 16 : col.x + 14;
     ctx.fillText(col.label, tx, y + headH / 2);
   });
 
@@ -341,8 +355,8 @@ function renderLedgerPageCanvas(
       ctx.lineTo(MARGIN + CONTENT_W, y + rowH);
       ctx.stroke();
 
-      // Subtle vertical borders
-      cols.forEach((col, cIdx) => {
+      // Vertical grid lines
+      COLS.forEach((col, cIdx) => {
         if (cIdx > 0) {
           ctx.beginPath();
           ctx.moveTo(col.x, y);
@@ -357,43 +371,48 @@ function renderLedgerPageCanvas(
       // #
       ctx.textAlign = 'center';
       ctx.fillStyle = '#475569';
-      ctx.font = `700 22px ${FONT_FAMILY}`;
-      ctx.fillText(String(serial), cols[0].x + cols[0].w / 2, cy);
+      ctx.font = `700 21px ${FONT_FAMILY}`;
+      ctx.fillText(String(serial), COLS[0].x + COLS[0].w / 2, cy);
 
-      // Rooms
+      // Room No.
       ctx.textAlign = 'left';
       ctx.fillStyle = '#0f172a';
-      ctx.font = `900 23px ${FONT_FAMILY}`;
-      ctx.fillText(truncateText(ctx, entry.roomNumbersText, cols[1].w - 30), cols[1].x + 18, cy);
+      ctx.font = `900 22px ${FONT_FAMILY}`;
+      ctx.fillText(truncateText(ctx, entry.roomNumbersText, COLS[1].w - 24), COLS[1].x + 12, cy);
 
       // Guest Name
       ctx.fillStyle = '#0f172a';
-      ctx.font = `800 22px ${FONT_FAMILY}`;
-      ctx.fillText(truncateText(ctx, entry.guestName, cols[2].w - 28), cols[2].x + 16, cy);
+      ctx.font = `800 21px ${FONT_FAMILY}`;
+      ctx.fillText(truncateText(ctx, entry.guestName, COLS[2].w - 24), COLS[2].x + 12, cy);
+
+      // Room Types & Amenities (Middle column)
+      ctx.fillStyle = '#334155';
+      ctx.font = `700 18px ${FONT_FAMILY}`;
+      ctx.fillText(truncateText(ctx, entry.roomTypesWithAmenitiesText, COLS[3].w - 24), COLS[3].x + 12, cy);
 
       // Mobile Number
       ctx.textAlign = 'center';
       ctx.fillStyle = entry.phone ? '#334155' : '#94a3b8';
-      ctx.font = `700 21px ${FONT_FAMILY}`;
-      ctx.fillText(truncateText(ctx, entry.phone || '—', cols[3].w - 20), cols[3].x + cols[3].w / 2, cy);
+      ctx.font = `700 20px ${FONT_FAMILY}`;
+      ctx.fillText(truncateText(ctx, entry.phone || '—', COLS[4].w - 16), COLS[4].x + COLS[4].w / 2, cy);
 
       // Dates
       ctx.textAlign = 'center';
       ctx.fillStyle = '#1e293b';
-      ctx.font = `700 21px ${FONT_FAMILY}`;
+      ctx.font = `700 20px ${FONT_FAMILY}`;
       const dateStr = `${formatShortDM(entry.checkIn)} – ${formatShortDM(entry.checkOut)} (${entry.nights}N)`;
-      ctx.fillText(dateStr, cols[4].x + cols[4].w / 2, cy);
+      ctx.fillText(dateStr, COLS[5].x + COLS[5].w / 2, cy);
 
       // Due Amount
       ctx.textAlign = 'right';
       if (entry.balanceDue > 0) {
         ctx.fillStyle = '#b91c1c';
-        ctx.font = `900 23px ${FONT_FAMILY}`;
-        ctx.fillText(`₹${Math.round(entry.balanceDue).toLocaleString('en-IN')}`, cols[5].x + cols[5].w - 16, cy);
+        ctx.font = `900 22px ${FONT_FAMILY}`;
+        ctx.fillText(`₹${Math.round(entry.balanceDue).toLocaleString('en-IN')}`, COLS[6].x + COLS[6].w - 14, cy);
       } else {
         ctx.fillStyle = '#047857';
-        ctx.font = `800 21px ${FONT_FAMILY}`;
-        ctx.fillText('PAID', cols[5].x + cols[5].w - 16, cy);
+        ctx.font = `800 20px ${FONT_FAMILY}`;
+        ctx.fillText('PAID', COLS[6].x + COLS[6].w - 14, cy);
       }
 
       y += rowH;
@@ -619,20 +638,10 @@ function renderCombinedLedgerPageCanvas(
 
   y += sumH + 22;
 
-  // Same compact column layout with Mobile No. after Guest Name (total = 1526px)
-  const cols = [
-    { key: 'idx', label: '#', x: MARGIN, w: 64, align: 'center' as const },
-    { key: 'rooms', label: 'ROOM NO.', x: MARGIN + 64, w: 230, align: 'left' as const },
-    { key: 'guest', label: 'GUEST NAME', x: MARGIN + 294, w: 362, align: 'left' as const },
-    { key: 'phone', label: 'MOBILE NO.', x: MARGIN + 656, w: 276, align: 'center' as const },
-    { key: 'dates', label: 'BOOKING DATES', x: MARGIN + 932, w: 344, align: 'center' as const },
-    { key: 'due', label: 'DUE AMOUNT', x: MARGIN + 1276, w: 250, align: 'right' as const },
-  ];
-
   const isTight = rowH <= 44;
   const isUltraTight = rowH <= 36;
-  const headFontPx = isUltraTight ? 16 : isTight ? 18 : 20;
-  const bodyFontPx = isUltraTight ? 16 : isTight ? 18 : 20;
+  const headFontPx = isUltraTight ? 15 : isTight ? 17 : 19;
+  const bodyFontPx = isUltraTight ? 15 : isTight ? 17 : 19;
   const bannerH = isUltraTight ? 36 : isTight ? 40 : 44;
   const totH = isUltraTight ? 38 : isTight ? 42 : 48;
 
@@ -681,10 +690,10 @@ function renderCombinedLedgerPageCanvas(
     ctx.fillStyle = '#ffffff';
     ctx.font = `800 ${headFontPx}px ${FONT_FAMILY}`;
     ctx.textBaseline = 'middle';
-    cols.forEach((col) => {
+    COLS.forEach((col) => {
       ctx.textAlign = col.align;
       const tx =
-        col.align === 'center' ? col.x + col.w / 2 : col.align === 'right' ? col.x + col.w - 16 : col.x + 16;
+        col.align === 'center' ? col.x + col.w / 2 : col.align === 'right' ? col.x + col.w - 14 : col.x + 12;
       ctx.fillText(col.label, tx, y + headH / 2);
     });
     y += headH;
@@ -712,7 +721,7 @@ function renderCombinedLedgerPageCanvas(
         ctx.lineTo(MARGIN + CONTENT_W, y + rowH);
         ctx.stroke();
 
-        cols.forEach((col, cIdx) => {
+        COLS.forEach((col, cIdx) => {
           if (cIdx > 0) {
             ctx.beginPath();
             ctx.moveTo(col.x, y);
@@ -728,42 +737,47 @@ function renderCombinedLedgerPageCanvas(
         ctx.textAlign = 'center';
         ctx.fillStyle = '#475569';
         ctx.font = `700 ${bodyFontPx}px ${FONT_FAMILY}`;
-        ctx.fillText(String(serial), cols[0].x + cols[0].w / 2, cy);
+        ctx.fillText(String(serial), COLS[0].x + COLS[0].w / 2, cy);
 
         // Room No.
         ctx.textAlign = 'left';
         ctx.fillStyle = '#0f172a';
         ctx.font = `900 ${bodyFontPx + 1}px ${FONT_FAMILY}`;
-        ctx.fillText(truncateText(ctx, entry.roomNumbersText, cols[1].w - 26), cols[1].x + 14, cy);
+        ctx.fillText(truncateText(ctx, entry.roomNumbersText, COLS[1].w - 20), COLS[1].x + 10, cy);
 
         // Guest Name
         ctx.fillStyle = '#0f172a';
         ctx.font = `800 ${bodyFontPx}px ${FONT_FAMILY}`;
-        ctx.fillText(truncateText(ctx, entry.guestName, cols[2].w - 26), cols[2].x + 14, cy);
+        ctx.fillText(truncateText(ctx, entry.guestName, COLS[2].w - 20), COLS[2].x + 10, cy);
+
+        // Room Types & Amenities
+        ctx.fillStyle = '#334155';
+        ctx.font = `700 ${bodyFontPx - 2}px ${FONT_FAMILY}`;
+        ctx.fillText(truncateText(ctx, entry.roomTypesWithAmenitiesText, COLS[3].w - 20), COLS[3].x + 10, cy);
 
         // Mobile Number
         ctx.textAlign = 'center';
         ctx.fillStyle = entry.phone ? '#334155' : '#94a3b8';
         ctx.font = `700 ${bodyFontPx - 1}px ${FONT_FAMILY}`;
-        ctx.fillText(truncateText(ctx, entry.phone || '—', cols[3].w - 18), cols[3].x + cols[3].w / 2, cy);
+        ctx.fillText(truncateText(ctx, entry.phone || '—', COLS[4].w - 14), COLS[4].x + COLS[4].w / 2, cy);
 
         // Booking Dates
         ctx.textAlign = 'center';
         ctx.fillStyle = '#1e293b';
         ctx.font = `700 ${bodyFontPx - 1}px ${FONT_FAMILY}`;
         const dateStr = `${formatShortDM(entry.checkIn)} – ${formatShortDM(entry.checkOut)} (${entry.nights}N)`;
-        ctx.fillText(dateStr, cols[4].x + cols[4].w / 2, cy);
+        ctx.fillText(dateStr, COLS[5].x + COLS[5].w / 2, cy);
 
         // Due Amount
         ctx.textAlign = 'right';
         if (entry.balanceDue > 0) {
           ctx.fillStyle = '#b91c1c';
           ctx.font = `900 ${bodyFontPx + 1}px ${FONT_FAMILY}`;
-          ctx.fillText(`₹${Math.round(entry.balanceDue).toLocaleString('en-IN')}`, cols[5].x + cols[5].w - 14, cy);
+          ctx.fillText(`₹${Math.round(entry.balanceDue).toLocaleString('en-IN')}`, COLS[6].x + COLS[6].w - 12, cy);
         } else {
           ctx.fillStyle = '#047857';
           ctx.font = `800 ${bodyFontPx - 1}px ${FONT_FAMILY}`;
-          ctx.fillText('PAID', cols[5].x + cols[5].w - 14, cy);
+          ctx.fillText('PAID', COLS[6].x + COLS[6].w - 12, cy);
         }
 
         y += rowH;
@@ -862,10 +876,6 @@ function buildCombinedCanvases(
   const outRows = checkOutLedger.entries;
   const totalRows = Math.max(1, inRows.length) + Math.max(1, outRows.length);
 
-  // Dynamically scale row height so BOTH Check-Ins & Check-Outs stay on 1 single A4 page!
-  // Available vertical body height ≈ 2339 - 62 - 82 - 76 (header + summary) - 86 (footer) = ~2033px
-  // Fixed chrome for 2 sections (banners + headers + totals + gap) ≈ 2*(44+44+48) + 28 = ~300px
-  // So single page comfortably fits up to ~46 total rows!
   if (totalRows <= 46) {
     let rowH = 54;
     let headH = 48;
@@ -905,7 +915,6 @@ function buildCombinedCanvases(
     ];
   }
 
-  // Rare overflow (>46 total bookings on a single day): paginate cleanly
   const perPage = 42;
   const combinedQueue: Array<{ kind: 'in' | 'out'; entry: LedgerBookingEntry; idx: number }> = [
     ...inRows.map((entry, idx) => ({ kind: 'in' as const, entry, idx })),
@@ -1058,5 +1067,3 @@ export async function buildSingleLedgerShareFile(
 
   return { files, summaryText };
 }
-
-

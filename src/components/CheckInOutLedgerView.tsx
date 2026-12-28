@@ -73,6 +73,7 @@ const LedgerTableSection: React.FC<{
           <th className="py-1.5 px-2 text-center w-8">#</th>
           <th className="py-1.5 px-2 border-l border-white/20 w-28">Room No.</th>
           <th className="py-1.5 px-2 border-l border-white/20">Guest Name</th>
+          <th className="py-1.5 px-2 border-l border-white/20">Room Type & Amenities</th>
           <th className="py-1.5 px-2 border-l border-white/20 text-center w-28">Mobile</th>
           <th className="py-1.5 px-2 border-l border-white/20 text-center w-32">Dates</th>
           <th className="py-1.5 px-2 border-l border-white/20 text-right w-24">Due</th>
@@ -81,7 +82,7 @@ const LedgerTableSection: React.FC<{
       <tbody className="divide-y divide-slate-200 text-[11.5px]">
         {ledger.entries.length === 0 ? (
           <tr>
-            <td colSpan={6} className="py-4 text-center text-slate-500 font-medium">
+            <td colSpan={7} className="py-4 text-center text-slate-500 font-medium">
               {emptyText}
             </td>
           </tr>
@@ -102,6 +103,9 @@ const LedgerTableSection: React.FC<{
               </td>
               <td className="py-1 px-2 border-l border-slate-200 font-bold text-slate-900 truncate max-w-[170px]">
                 {entry.guestName}
+              </td>
+              <td className="py-1 px-2 border-l border-slate-200 text-slate-700 font-medium truncate max-w-[180px]">
+                {entry.roomTypesWithAmenitiesText}
               </td>
               <td className="py-1 px-2 border-l border-slate-200 text-center font-mono font-semibold text-slate-700 whitespace-nowrap tabular-nums">
                 {entry.phone || <span className="text-slate-400">—</span>}
@@ -125,7 +129,7 @@ const LedgerTableSection: React.FC<{
       {ledger.entries.length > 0 && (
         <tfoot>
           <tr className={`${accent.softBg} border-t-2 border-slate-300 text-[11px] font-extrabold`}>
-            <td colSpan={5} className="py-1.5 px-2.5 text-slate-900">
+            <td colSpan={6} className="py-1.5 px-2.5 text-slate-900">
               {showSectionBanner ? 'SUBTOTAL' : 'TOTAL'}: {ledger.totalRooms} Room
               {ledger.totalRooms === 1 ? '' : 's'} · {ledger.totalBookings} Booking
               {ledger.totalBookings === 1 ? '' : 's'}

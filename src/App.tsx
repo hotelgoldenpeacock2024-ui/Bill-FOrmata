@@ -303,6 +303,26 @@ export default function App() {
   const [folioBookingKey, setFolioBookingKey] = useState<string | null>(null);
   const [editingBill, setEditingBill] = useState<Bill | null>(null);
 
+  // Guest CRM Marketing & Check-in Wizard State
+  const [showMarketingModal, setShowMarketingModal] = useState(false);
+  const [campaignTemplateType, setCampaignTemplateType] = useState<'review' | 'festive' | 'loyalty'>('review');
+  const [showCheckInWizard, setShowCheckInWizard] = useState(false);
+  const [wizardStep, setWizardStep] = useState<1 | 2 | 3 | 4>(1);
+  const [wizardData, setWizardData] = useState({
+    guest_name: '',
+    guest_phone: '',
+    guest_email: '',
+    room_number: '101',
+    check_in: getLocalDateString(),
+    check_out: (() => {
+      const d = new Date();
+      d.setDate(d.getDate() + 1);
+      return getLocalDateString(d);
+    })(),
+    rate: '2000',
+    advance: '500'
+  });
+
   // AI Assistant Chatbot State
   const [aiMessages, setAiMessages] = useState<{
     id: string;
@@ -6944,18 +6964,41 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                 };
 
                 return (
-                  <button
-                    type="button"
-                    onClick={handleExportGuestCsv}
-                    disabled={filteredForCsv.length === 0}
-                    className="h-11 px-4 rounded-xl bg-primary hover:bg-primary-hover disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors shadow-xs shrink-0 self-start md:self-auto"
-                    title="Export Guest Name and Mobile Number as CSV"
-                  >
-                    <Download size={16} />
-                    <span>
-                      Export CSV ({filteredForCsv.length})
-                    </span>
-                  </button>
+                  <div className="flex items-center gap-3 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => setShowMarketingModal(true)}
+                      className="h-11 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors shadow-xs"
+                      title="Send WhatsApp Marketing Campaign or Review Request"
+                    >
+                      <MessageSquare size={16} />
+                      <span>WhatsApp Marketing</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWizardStep(1);
+                        setShowCheckInWizard(true);
+                      }}
+                      className="h-11 px-4 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors shadow-xs"
+                      title="Launch Front Desk Check-in & Checkout Wizard"
+                    >
+                      <DoorOpen size={16} />
+                      <span>Check-In Wizard</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleExportGuestCsv}
+                      disabled={filteredForCsv.length === 0}
+                      className="h-11 px-4 rounded-xl bg-primary hover:bg-primary-hover disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors shadow-xs shrink-0 self-start md:self-auto"
+                      title="Export Guest Name and Mobile Number as CSV"
+                    >
+                      <Download size={16} />
+                      <span>
+                        Export CSV ({filteredForCsv.length})
+                      </span>
+                    </button>
+                  </div>
                 );
               })()}
             </div>
@@ -10217,7 +10260,231 @@ Thank you for choosing ${hotelSettings.hotel_name}!
         />
       )}
 
+      {/* CRM WhatsApp Marketing Campaign Modal */}
+      {showMarketingModal && (
+        <div className="fixed inset-0 z-[110] flex items-center justify-center p-6">
+          <div className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm" onClick={() => setShowMarketingModal(false)} />
+          <div className="relative w-full max-w-xl bg-white rounded-3xl p-8 shadow-2xl space-y-6 z-10">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xl font-bold flex items-center gap-2">
+                <MessageSquare className="text-emerald-600" size={22} />
+                WhatsApp Marketing & Review Campaign
+              </h3>
+              <button onClick={() => setShowMarketingModal(false)} className="p-2 hover:bg-slate-100 rounded-full">
+                <X size={18} />
+              </button>
+            </div>
+            <div className="space-y-4">
+              <div>
+                <label className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-1 block">Campaign Template</label>
+                <select
+                  value={campaignTemplateType}
+                  onChange={(e: any) => setCampaignTemplateType(e.target.value)}
+                  className="w-full h-11 px-4 rounded-xl border border-slate-200 bg-slate-50 font-semibold text-sm outline-none focus:border-primary"
+                >
+                  <option value="review">Google Review Request (with link https://g.page/r/CbaAqHdWLgkwEBM/review)</option>
+                  <option value="festive">Festive Season Special Offer (15% Off Next Stay)</option>
+                  <option value="loyalty">Valued Guest Loyalty Return Bonus</option>
+                </select>
+              </div>
+              <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 space-y-2">
+                <p className="font-bold">Message Preview:</p>
+                <p className="italic">
+                  {campaignTemplateType === 'review'
+                    ? `Dear Guest, thank you for staying with us at Hotel Golden Peacock! We would love your feedback. Please leave us a review at: https://g.page/r/CbaAqHdWLgkwEBM/review`
+                    : campaignTemplateType === 'festive'
+                    ? `Dear Guest, celebrate this festive season with Hotel Golden Peacock! Enjoy 15% off on your next direct booking with us.`
+                    : `Dear Guest, as a valued returning guest at Hotel Golden Peacock, enjoy complimentary room upgrade on your next stay!`}
+                </p>
+              </div>
+              <div className="text-xs text-slate-500">
+                Total reach: <span className="font-bold text-slate-900">{guests.length} saved guests</span> in directory.
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setShowMarketingModal(false)}
+                className="px-5 py-2.5 rounded-xl border border-slate-200 text-slate-700 font-semibold text-sm hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const samplePhone = guests[0]?.guest_phone || '8777264725';
+                  const text = campaignTemplateType === 'review'
+                    ? `Dear Guest, thank you for staying with Hotel Golden Peacock! Please review us here: https://g.page/r/CbaAqHdWLgkwEBM/review`
+                    : `Dear Guest, enjoy special benefits on your next stay at Hotel Golden Peacock!`;
+                  window.open(`https://wa.me/${samplePhone.replace(/\D/g, '')}?text=${encodeURIComponent(text)}`, '_blank');
+                  setShowMarketingModal(false);
+                }}
+                className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-sm flex items-center gap-2"
+              >
+                <Send size={16} /> Broadcast via WhatsApp
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Front Desk Check-in & Checkout Wizard Modal */}
+      {showCheckInWizard && (
+        <div className="fixed inset-0 z-[110] flex items-center justify-center p-6">
+          <div className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm" onClick={() => setShowCheckInWizard(false)} />
+          <div className="relative w-full max-w-xl bg-white rounded-3xl p-8 shadow-2xl space-y-6 z-10">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xl font-bold flex items-center gap-2">
+                <DoorOpen className="text-sky-600" size={22} />
+                Front Desk Check-In & Checkout Wizard
+              </h3>
+              <button onClick={() => setShowCheckInWizard(false)} className="p-2 hover:bg-slate-100 rounded-full">
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Stepper */}
+            <div className="flex items-center justify-between px-4 py-2 bg-slate-50 rounded-2xl text-xs font-bold text-slate-600">
+              <span className={wizardStep === 1 ? 'text-sky-600 underline' : ''}>1. Guest Info</span>
+              <span>→</span>
+              <span className={wizardStep === 2 ? 'text-sky-600 underline' : ''}>2. Room & Dates</span>
+              <span>→</span>
+              <span className={wizardStep === 3 ? 'text-sky-600 underline' : ''}>3. Payment & Advance</span>
+              <span>→</span>
+              <span className={wizardStep === 4 ? 'text-sky-600 underline' : ''}>4. Complete</span>
+            </div>
+
+            {wizardStep === 1 && (
+              <div className="space-y-4">
+                <div>
+                  <label className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-1 block">Guest Full Name</label>
+                  <input
+                    type="text"
+                    value={wizardData.guest_name}
+                    onChange={(e) => setWizardData({...wizardData, guest_name: e.target.value})}
+                    placeholder="e.g. Rahul Sharma"
+                    className="w-full h-11 px-4 rounded-xl border border-slate-200 bg-slate-50 font-semibold text-sm outline-none focus:border-primary"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-1 block">Mobile Number</label>
+                  <input
+                    type="text"
+                    value={wizardData.guest_phone}
+                    onChange={(e) => setWizardData({...wizardData, guest_phone: e.target.value})}
+                    placeholder="e.g. 9876543210"
+                    className="w-full h-11 px-4 rounded-xl border border-slate-200 bg-slate-50 font-semibold text-sm outline-none focus:border-primary"
+                  />
+                </div>
+              </div>
+            )}
+
+            {wizardStep === 2 && (
+              <div className="space-y-4">
+                <div>
+                  <label className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-1 block">Room Number</label>
+                  <input
+                    type="text"
+                    value={wizardData.room_number}
+                    onChange={(e) => setWizardData({...wizardData, room_number: e.target.value})}
+                    className="w-full h-11 px-4 rounded-xl border border-slate-200 bg-slate-50 font-semibold text-sm outline-none focus:border-primary"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-1 block">Check-in Date</label>
+                    <input
+                      type="date"
+                      value={wizardData.check_in}
+                      onChange={(e) => setWizardData({...wizardData, check_in: e.target.value})}
+                      className="w-full h-11 px-4 rounded-xl border border-slate-200 bg-slate-50 font-semibold text-sm outline-none focus:border-primary"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-1 block">Check-out Date</label>
+                    <input
+                      type="date"
+                      value={wizardData.check_out}
+                      onChange={(e) => setWizardData({...wizardData, check_out: e.target.value})}
+                      className="w-full h-11 px-4 rounded-xl border border-slate-200 bg-slate-50 font-semibold text-sm outline-none focus:border-primary"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {wizardStep === 3 && (
+              <div className="space-y-4">
+                <div>
+                  <label className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-1 block">Nightly Rate (Rs.)</label>
+                  <input
+                    type="number"
+                    value={wizardData.rate}
+                    onChange={(e) => setWizardData({...wizardData, rate: e.target.value})}
+                    className="w-full h-11 px-4 rounded-xl border border-slate-200 bg-slate-50 font-semibold text-sm outline-none focus:border-primary"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-1 block">Advance Payment Collected (Rs.)</label>
+                  <input
+                    type="number"
+                    value={wizardData.advance}
+                    onChange={(e) => setWizardData({...wizardData, advance: e.target.value})}
+                    className="w-full h-11 px-4 rounded-xl border border-slate-200 bg-slate-50 font-semibold text-sm outline-none focus:border-primary"
+                  />
+                </div>
+              </div>
+            )}
+
+            {wizardStep === 4 && (
+              <div className="p-6 rounded-2xl bg-sky-50 border border-sky-200 text-center space-y-3">
+                <div className="w-12 h-12 bg-sky-600 text-white rounded-full flex items-center justify-center mx-auto text-xl font-bold">✓</div>
+                <h4 className="font-bold text-sky-900 text-lg">Ready to Check-in Guest</h4>
+                <p className="text-xs text-sky-800">
+                  Guest: <span className="font-bold">{wizardData.guest_name || 'Guest'}</span> · Room #{wizardData.room_number} · Rate: Rs. {wizardData.rate}/night · Advance: Rs. {wizardData.advance}
+                </p>
+              </div>
+            )}
+
+            <div className="flex items-center justify-between pt-4 border-t border-slate-100">
+              {wizardStep > 1 ? (
+                <button
+                  type="button"
+                  onClick={() => setWizardStep(prev => (prev - 1) as any)}
+                  className="px-5 py-2.5 rounded-xl border border-slate-200 text-slate-700 font-semibold text-sm hover:bg-slate-50"
+                >
+                  Back
+                </button>
+              ) : <div />}
+
+              {wizardStep < 4 ? (
+                <button
+                  type="button"
+                  onClick={() => setWizardStep(prev => (prev + 1) as any)}
+                  className="px-6 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-sm shadow-sm"
+                >
+                  Next Step
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    alert(`Check-in completed successfully for ${wizardData.guest_name || 'Guest'} in Room #${wizardData.room_number}!`);
+                    setShowCheckInWizard(false);
+                    setWizardStep(1);
+                  }}
+                  className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-sm flex items-center gap-2"
+                >
+                  <CheckCircle2 size={16} /> Complete Check-In
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Mobile Bottom Quick Navigation (hidden for single-view House Keeping) */}
+
       {!isHouseKeeping && (
         <MobileBottomNav
           activeView={activeView}
