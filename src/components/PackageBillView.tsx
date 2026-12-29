@@ -233,13 +233,26 @@ export const PackageBillView: React.FC<PackageBillViewProps> = ({
     setRoomNumbers(found.roomNums);
     setCheckIn(ci);
     setCheckOut(co);
-    setPackageRows([
-      makePackageRow({
-        persons: found.adults,
-        days: n,
-        ratePerPersonPerDay: packageType === 'stay_food' ? 1000 : 400,
-      }),
-    ]);
+
+    const roomRows: PackageBillLineItem[] = found.rows.map((r, idx) => ({
+      id: `PR-${Date.now()}-${idx}`,
+      label: `Room ${r.room_number}`,
+      persons: Number(r.adults) || 2,
+      days: n,
+      ratePerPersonPerDay: packageType === 'stay_food' ? 1000 : 400,
+    }));
+
+    setPackageRows(
+      roomRows.length > 0
+        ? roomRows
+        : [
+            makePackageRow({
+              persons: found.adults,
+              days: n,
+              ratePerPersonPerDay: packageType === 'stay_food' ? 1000 : 400,
+            }),
+          ]
+    );
     setSavedNotice(null);
   };
 
