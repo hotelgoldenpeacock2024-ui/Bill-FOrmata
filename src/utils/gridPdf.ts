@@ -480,37 +480,39 @@ export function buildDailyRoomGrid(
     };
   };
 
-  // 1. Ground Floor: 101 to 108 in one line (8 columns)
-  const gLine1Nums = ['101', '102', '103', '104', '105', '106', '107', '108'];
+  // 1. Ground Floor: All 100s rooms
+  const all100s = Array.from(roomsByNum.keys()).filter((num) => num.startsWith('1')).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const gLine1Nums = all100s.length > 0 ? all100s : ['101', '102', '103', '104', '105', '106', '107', '108'];
   const gLine1: (GridRoomCell | null)[] = gLine1Nums.map((num, i) => buildCellForRoomNumber(num, i));
   const groundRows: (GridRoomCell | null)[][] = [gLine1];
 
   // 2. First Floor:
-  // Line 1: 201, 203, 204, 205, 206, 208 (202 and 207 removed)
-  const fLine1Nums = ['201', '203', '204', '205', '206', '208'];
+  // Line 1: 201, 203, 204, 205, 206, 208, 209
+  const fLine1Nums = ['201', '203', '204', '205', '206', '208', '209'];
   const fLine1: (GridRoomCell | null)[] = fLine1Nums.map((num, i) => buildCellForRoomNumber(num, 8 + i));
   while (fLine1.length < 8) fLine1.push(null);
 
-  // Line 2: under it: 210, 211
-  const fLine2Nums = ['210', '211'];
-  const fLine2: (GridRoomCell | null)[] = fLine2Nums.map((num, i) => buildCellForRoomNumber(num, 16 + i));
-  while (fLine2.length < 8) fLine2.push(null);
+  // Line 2: 210 under 201 (index 0), 211 under 203 (index 1)
+  const fLine2: (GridRoomCell | null)[] = [
+    buildCellForRoomNumber('210', 16),
+    buildCellForRoomNumber('211', 17),
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+  ];
 
   const firstFloorRows: (GridRoomCell | null)[][] = [fLine1, fLine2];
 
-  // 3. Second Floor:
-  // Line 1: 301 to 308 (308 shifted up here)
-  const sLine1Nums = ['301', '302', '303', '304', '305', '306', '307', '308'];
+  // 3. Second Floor: All 300s rooms
+  const all300s = Array.from(roomsByNum.keys()).filter((num) => num.startsWith('3')).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const sLine1Nums = all300s.length > 0 ? all300s.slice(0, 8) : ['301', '302', '303', '304', '305', '306', '307', '308'];
   const sLine1: (GridRoomCell | null)[] = sLine1Nums.map((num, i) => buildCellForRoomNumber(num, 24 + i));
   while (sLine1.length < 8) sLine1.push(null);
 
-  // Line 2: rest of 300s under it (309, 310, 311, 312, 313...)
-  const all300s = Array.from(roomsByNum.keys()).filter((num) => num.startsWith('3'));
-  const sLine2Nums =
-    all300s.length > 0
-      ? all300s.filter((num) => !sLine1Nums.includes(num)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
-      : ['309', '310', '311', '312', '313'];
-
+  const sLine2Nums = all300s.length > 0 ? all300s.slice(8) : ['309', '310', '311', '312', '313'];
   const sLine2: (GridRoomCell | null)[] = sLine2Nums.map((num, i) =>
     buildCellForRoomNumber(num, 32 + i)
   );
