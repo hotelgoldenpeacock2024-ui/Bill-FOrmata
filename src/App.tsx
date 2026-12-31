@@ -1121,7 +1121,8 @@ export default function App() {
     logo_url: '',
     theme: 'emerald',
     gst_number: '',
-    state_code: '19' // Default to West Bengal or similar
+    state_code: '19', // Default to West Bengal or similar
+    logo_position: 'left' as 'left' | 'center' | 'right'
   });
   const [updatingSettings, setUpdatingSettings] = useState(false);
 
@@ -1161,6 +1162,7 @@ export default function App() {
   const [editRoomAmenities, setEditRoomAmenities] = useState<
     Record<number, { ac_type: 'AC' | 'Non-AC'; geyser_type: 'Geyser' | 'Non Geyser' }>
   >({});
+  const [editRoomPrices, setEditRoomPrices] = useState<Record<number, number>>({});
   const [editBookingError, setEditBookingError] = useState('');
   const [updatingBooking, setUpdatingBooking] = useState(false);
   const [selectedPlan, setSelectedPlan] = useState('Only Room');
@@ -2731,6 +2733,7 @@ export default function App() {
     const activeRows = groupRows.length > 0 ? groupRows : [booking];
     const initialAmenities: Record<number, { ac_type: 'AC' | 'Non-AC'; geyser_type: 'Geyser' | 'Non Geyser' }> = {};
     const initialAssignments: Record<number, number> = {};
+    const initialPrices: Record<number, number> = {};
     activeRows.forEach(r => {
       const acRaw = (r as any).ac_type || roomAcTypes[r.room_id] || 'Non-AC';
       const geyserRaw = (r as any).geyser_type || roomGeyserTypes[r.room_id] || 'Non Geyser';
@@ -2741,9 +2744,11 @@ export default function App() {
       if (r.room_id) {
         initialAssignments[r.id] = Number(r.room_id);
       }
+      initialPrices[r.id] = Number(r.room_price) || 0;
     });
     setEditRoomAmenities(initialAmenities);
     setEditRoomAssignments(initialAssignments);
+    setEditRoomPrices(initialPrices);
     setEditAddedRooms([]);
   };
 
@@ -2774,6 +2779,7 @@ export default function App() {
           check_out: editCheckOut,
           amenities: editRoomAmenities,
           room_assignments: editRoomAssignments,
+          room_prices: editRoomPrices,
           added_rooms: editAddedRooms,
         })
       });
@@ -7835,6 +7841,29 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                         Also used as your installed mobile app icon. Save settings and re-add to Home Screen on phones to refresh cached icons.
                       </p>
                     </div>
+                    <div className="space-y-2">
+                      <label className="text-[10px] font-bold uppercase tracking-widest text-black/40">Header & Logo Alignment</label>
+                      <div className="grid grid-cols-3 gap-2">
+                        {[
+                          { id: 'left', label: 'Left Aligned' },
+                          { id: 'center', label: 'Centered' },
+                          { id: 'right', label: 'Right Aligned' }
+                        ].map((pos) => (
+                          <button
+                            key={pos.id}
+                            type="button"
+                            onClick={() => setHotelSettings({...hotelSettings, logo_position: pos.id as any})}
+                            className={`py-2 px-3 rounded-xl border text-xs font-bold transition-all ${
+                              (hotelSettings.logo_position || 'left') === pos.id
+                                ? 'bg-primary text-white border-primary'
+                                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-150'
+                            }`}
+                          >
+                            {pos.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                     <div className="pt-6 border-t border-black/5">
                       <h4 className="text-sm font-bold mb-4 flex items-center gap-2">
                         <ShieldCheck size={16} className="text-primary" />
@@ -10058,52 +10087,66 @@ Thank you for choosing ${hotelSettings.hotel_name}!
                                   </select>
                                 </div>
                               </div>
-                              <div className="grid grid-cols-2 gap-2">
-                                <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-100">
-                                  {(['AC', 'Non-AC'] as const).map(opt => (
-                                    <button
-                                      key={opt}
-                                      type="button"
-                                      onClick={() =>
-                                        setEditRoomAmenities(prev => ({
-                                          ...prev,
-                                          [r.id]: { ...current, ac_type: opt },
-                                        }))
-                                      }
-                                      className={`h-8 rounded-md text-[11px] font-bold transition-colors ${
-                                        current.ac_type === opt
-                                          ? opt === 'AC'
-                                            ? 'bg-sky-600 text-white shadow-xs'
-                                            : 'bg-white text-slate-900 shadow-xs'
-                                          : 'text-slate-500 hover:text-slate-800'
-                                      }`}
-                                    >
-                                      {opt}
-                                    </button>
-                                  ))}
+                              <div className="grid grid-cols-3 gap-2">
+                                <div className="space-y-1">
+                                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Nightly Fare (₹)</label>
+                                  <input
+                                    type="number"
+                                    value={editRoomPrices[r.id] ?? r.room_price}
+                                    onChange={(e) => {
+                                      const val = Number(e.target.value) || 0;
+                                      setEditRoomPrices(prev => ({ ...prev, [r.id]: val }));
+                                    }}
+                                    className="w-full h-8 px-2 rounded-lg bg-slate-50 border border-slate-300 text-xs font-semibold text-slate-800 outline-none focus:border-primary"
+                                  />
                                 </div>
-                                <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-100">
-                                  {(['Geyser', 'Non Geyser'] as const).map(opt => (
-                                    <button
-                                      key={opt}
-                                      type="button"
-                                      onClick={() =>
-                                        setEditRoomAmenities(prev => ({
-                                          ...prev,
-                                          [r.id]: { ...current, geyser_type: opt },
-                                        }))
-                                      }
-                                      className={`h-8 rounded-md text-[10px] font-bold transition-colors leading-tight px-1 ${
-                                        current.geyser_type === opt
-                                          ? opt === 'Geyser'
-                                            ? 'bg-amber-600 text-white shadow-xs'
-                                            : 'bg-white text-slate-900 shadow-xs'
-                                          : 'text-slate-500 hover:text-slate-800'
-                                      }`}
-                                    >
-                                      {opt}
-                                    </button>
-                                  ))}
+                                <div className="grid grid-cols-2 gap-2 col-span-2">
+                                  <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-100">
+                                    {(['AC', 'Non-AC'] as const).map(opt => (
+                                      <button
+                                        key={opt}
+                                        type="button"
+                                        onClick={() =>
+                                          setEditRoomAmenities(prev => ({
+                                            ...prev,
+                                            [r.id]: { ...current, ac_type: opt },
+                                          }))
+                                        }
+                                        className={`h-8 rounded-md text-[11px] font-bold transition-colors ${
+                                          current.ac_type === opt
+                                            ? opt === 'AC'
+                                              ? 'bg-sky-600 text-white shadow-xs'
+                                              : 'bg-white text-slate-900 shadow-xs'
+                                            : 'text-slate-500 hover:text-slate-800'
+                                        }`}
+                                      >
+                                        {opt}
+                                      </button>
+                                    ))}
+                                  </div>
+                                  <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-100">
+                                    {(['Geyser', 'Non Geyser'] as const).map(opt => (
+                                      <button
+                                        key={opt}
+                                        type="button"
+                                        onClick={() =>
+                                          setEditRoomAmenities(prev => ({
+                                            ...prev,
+                                            [r.id]: { ...current, geyser_type: opt },
+                                          }))
+                                        }
+                                        className={`h-8 rounded-md text-[10px] font-bold transition-colors leading-tight px-1 ${
+                                          current.geyser_type === opt
+                                            ? opt === 'Geyser'
+                                              ? 'bg-amber-600 text-white shadow-xs'
+                                              : 'bg-white text-slate-900 shadow-xs'
+                                            : 'text-slate-500 hover:text-slate-800'
+                                        }`}
+                                      >
+                                        {opt}
+                                      </button>
+                                    ))}
+                                  </div>
                                 </div>
                               </div>
                             </div>

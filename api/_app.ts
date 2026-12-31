@@ -2118,6 +2118,20 @@ apiRouter.patch("/bookings/group/:bookingId", async (req, res) => {
       }
     }
 
+    // Handle per-room price updates (room_prices: { rowId: newPrice })
+    const roomPrices = req.body.room_prices;
+    if (roomPrices && typeof roomPrices === 'object') {
+      for (const [rowIdStr, newPriceRaw] of Object.entries(roomPrices)) {
+        const rowId = Number(rowIdStr);
+        const newPrice = Number(newPriceRaw);
+        if (!Number.isFinite(rowId) || !Number.isFinite(newPrice) || newPrice < 0) continue;
+        await supabase
+          .from("bookings")
+          .update({ room_price: newPrice })
+          .eq("id", rowId);
+      }
+    }
+
     // Handle newly added rooms to this booking group (added_rooms: [{ roomId, price }])
     const addedRooms = req.body.added_rooms;
     if (addedRooms && Array.isArray(addedRooms) && addedRooms.length > 0) {
