@@ -2005,6 +2005,23 @@ apiRouter.patch("/bookings/:id/schedule", async (req, res) => {
   }
 });
 
+apiRouter.patch("/bookings/group/:bookingId/status", async (req, res) => {
+  const { bookingId } = req.params;
+  const { status } = req.body;
+  try {
+    const supabase = getSupabase();
+    const { error } = await supabase
+      .from("bookings")
+      .update({ status: status || 'checked_out' })
+      .eq("booking_id", bookingId);
+    if (error) throw error;
+    return res.json({ success: true });
+  } catch (error: any) {
+    const errInfo = handleFirestoreError(error, OperationType.UPDATE, `bookings/group/${bookingId}/status`);
+    return res.status(500).json({ error: JSON.stringify(errInfo) });
+  }
+});
+
 apiRouter.patch("/bookings/group/:bookingId", async (req, res) => {
   const { bookingId } = req.params;
   const { guest_name, guest_email, guest_phone, check_in, check_out, amenities, ac_type, geyser_type } = req.body;

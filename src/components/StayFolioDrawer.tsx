@@ -34,6 +34,7 @@ interface StayFolioDrawerProps {
   onShareConfirmationSlip?: (group: PmsBooking[], folio?: StayFolio) => void;
   onDownloadConfirmationSlipPdf?: (group: PmsBooking[], folio?: StayFolio) => void;
   onAskForReview?: (leadBooking: PmsBooking, group: PmsBooking[]) => void;
+  onCheckoutBooking?: (bookingKey: string) => void;
 }
 
 const CHARGE_CATEGORIES: ChargeCategory[] = [
@@ -63,6 +64,7 @@ export const StayFolioDrawer: React.FC<StayFolioDrawerProps> = ({
   onShareConfirmationSlip,
   onDownloadConfirmationSlipPdf,
   onAskForReview,
+  onCheckoutBooking,
 }) => {
   const lead = groupBookings[0];
   const bookingKey = lead?.booking_id || String(lead?.id || '');
@@ -294,19 +296,26 @@ export const StayFolioDrawer: React.FC<StayFolioDrawerProps> = ({
               <span>{saving ? 'Settling...' : `Settle ${formatINR(summary.balanceDue, 0)}`}</span>
             </button>
           </div>
-        ) : settledToast ? (
-          <div className="px-4 sm:px-6 py-2 bg-emerald-50 border-b border-emerald-200 flex items-center justify-between gap-2 shrink-0">
-            <span className="text-xs font-bold text-emerald-800 inline-flex items-center gap-1.5">
-              <CheckCircle2 size={14} className="text-emerald-600" />
-              {settledToast} · Ready for bill &amp; receipt
-            </span>
-            <button
-              type="button"
-              onClick={() => onGenerateMoneyReceipt(lead, groupBookings, folio, billPreviewMode)}
-              className="text-[11px] font-bold text-emerald-800 underline hover:text-emerald-950"
-            >
-              Receipt
-            </button>
+        ) : summary.balanceDue <= 0 ? (
+          <div className="px-4 sm:px-6 py-3 bg-blue-50 border-b border-blue-200 flex items-center justify-between gap-3 shrink-0">
+            <div>
+              <p className="text-xs font-bold text-blue-900">Payment Fully Settled</p>
+              <p className="text-[11px] text-blue-700">Guest can now check out to release room for same-day turnover.</p>
+            </div>
+            {onCheckoutBooking && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (window.confirm("Checkout this guest and release room for same-day turnover?")) {
+                    onCheckoutBooking(bookingKey);
+                  }
+                }}
+                className="h-9 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors shadow-sm shrink-0"
+              >
+                <CheckCircle2 size={15} />
+                <span>Check-Out & Release</span>
+              </button>
+            )}
           </div>
         ) : null}
 

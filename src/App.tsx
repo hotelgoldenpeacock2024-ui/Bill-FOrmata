@@ -3592,6 +3592,43 @@ export default function App() {
     }
   };
 
+  const handleCheckoutBooking = async (bookingKey: string) => {
+    try {
+      setAllBookings(prev => prev.map(b => {
+        if ((b.booking_id || String(b.id)) === bookingKey) {
+          return { ...b, status: 'checked_out' as any };
+        }
+        return b;
+      }));
+
+      await apiFetch(`/api/bookings/group/${bookingKey}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'checked_out' })
+      }).catch(() => {});
+
+      const group = allBookings.filter(b => (b.booking_id || String(b.id)) === bookingKey);
+      const todayStr = getLocalDateString();
+      const nextHk = { ...hkStatus };
+      group.forEach(b => {
+        if (b.room_number) {
+          nextHk[`${todayStr}:${b.room_number}`] = true;
+        }
+      });
+      setHkStatus(nextHk);
+      await apiFetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pms_hk_status: JSON.stringify(nextHk) }),
+      }).catch(() => {});
+
+      setFolioBookingKey(null);
+      alert("Guest checked out successfully! Room(s) released for same-day turnover.");
+    } catch (err: any) {
+      alert(`Checkout failed: ${err.message}`);
+    }
+  };
+
   const clearAllBookings = async () => {
     if (window.confirm('WARNING: This will delete ALL billing history. This action cannot be undone. Are you sure?')) {
       setAllBookings([]);
@@ -10289,6 +10326,7 @@ Thank you for choosing ${hotelSettings.hotel_name}!
             onAskForReview={(lead, grp) => {
               sendReviewRequestWhatsApp(lead, grp);
             }}
+            onCheckoutBooking={handleCheckoutBooking}
           />
         );
       })()}
